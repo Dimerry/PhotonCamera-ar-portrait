@@ -101,6 +101,7 @@ fun GalleryScreen(
     onBack: () -> Unit,
     onPhotoClick: (GalleryTab, Int) -> Unit,
     onNavigateToEdit: (String?) -> Unit = {},
+    onArAlbumClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val photos by viewModel.currentPhotos.collectAsState()
@@ -377,7 +378,8 @@ fun GalleryScreen(
                             scope.launch {
                                 viewModel.selectTab(tab)
                             }
-                        }
+                        },
+                        onArAlbumClick = onArAlbumClick
                     )
                 }
             }
@@ -789,9 +791,13 @@ fun GalleryScreen(
 @Composable
 private fun GalleryTabRow(
     selectedTab: GalleryTab,
-    onTabSelected: (GalleryTab) -> Unit
+    onTabSelected: (GalleryTab) -> Unit,
+    onArAlbumClick: () -> Unit
 ) {
-    val selectedTabIndex = selectedTab.ordinal
+    // 拍摄页相册：系统相册在左，AR 云相册在右。
+    // AR 云相册沿用旧版 CloudAlbumActivity，点这个 tab 直接打开云端相册。
+    val tabs = listOf(GalleryTab.SYSTEM, GalleryTab.AR)
+    val selectedTabIndex = tabs.indexOf(selectedTab).takeIf { it >= 0 } ?: 0
     TabRow(
         selectedTabIndex = selectedTabIndex,
         containerColor = Color(0xFF151515),
@@ -804,14 +810,14 @@ private fun GalleryTabRow(
         }
     ) {
         Tab(
-            selected = selectedTab == GalleryTab.PHOTON,
-            onClick = { onTabSelected(GalleryTab.PHOTON) },
-            text = { Text(stringResource(R.string.gallery_photon)) }
-        )
-        Tab(
             selected = selectedTab == GalleryTab.SYSTEM,
             onClick = { onTabSelected(GalleryTab.SYSTEM) },
             text = { Text(stringResource(R.string.gallery_system)) }
+        )
+        Tab(
+            selected = false,
+            onClick = onArAlbumClick,
+            text = { Text(stringResource(R.string.gallery_ar_cloud)) }
         )
     }
 }
@@ -1567,6 +1573,7 @@ private class GalleryPhotoItemView(context: Context) : FrameLayout(context) {
             when (viewModel.selectedTab) {
                 GalleryTab.PHOTON -> viewModel.isRawInGallery(photo.id)
                 GalleryTab.SYSTEM -> photo.isSystemRawImage()
+                GalleryTab.AR -> false
             }
         }
         rawBadge.visibility = if (photo.isImage && isRawPhoto) VISIBLE else GONE

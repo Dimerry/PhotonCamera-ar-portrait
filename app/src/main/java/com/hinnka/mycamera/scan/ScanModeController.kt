@@ -6,8 +6,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.Choreographer
 import com.dimerry.artrack.Backend
 import com.dimerry.artrack.FeatureMatcher
+import com.dimerry.artrack.GyroPredictor
+import com.dimerry.artrack.Homog
+import com.dimerry.artrack.RotationMath
 import com.dimerry.artrack.ScanEngine
 import com.dimerry.artrack.VideoGlView
 import com.dimerry.artrack.VideoOverlay
@@ -16,8 +20,10 @@ import com.hinnka.mycamera.camera.PreviewYuvFrameChannel
 import com.hinnka.mycamera.stabilization.StabilizationImageReader
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
+import java.util.Arrays
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 
 data class ScanUiState(
     val active: Boolean = false,
@@ -27,6 +33,9 @@ data class ScanUiState(
     val hit: Boolean = false,
     val inliers: Int = 0,
     val targetName: String = "",
+    /** 追踪框三态：关闭时不画框；仅追踪框时只画框不叠视频。 */
+    val showBorder: Boolean = true,
+    val borderOnly: Boolean = false,
 ) {
     val hasQuad: Boolean get() = quad.size == 8
 }
@@ -76,10 +85,38 @@ class ScanModeController(
     private var smoothed = FloatArray(8)
     private var hasSmoothed = false
 
+    private val prefs = context.getSharedPreferences("artrack", Context.MODE_PRIVATE)
+    private val gyroPredict = prefs.getBoolean("gyro_predict", true)
+    private val predSpanMs = prefs.getInt("predict_span_ms", 40)
+    private val borderMode = readBorderMode()
+    private val gyro = GyroPredictor()
+    private var renderLoop = false
+    private var predBase: FloatArray? = null
+    private var predBaseRef: FloatArray? = null
+    private val predDelta = FloatArray(8)
+    private var lastPredQuad: FloatArray? = null
+    private var predS = 1f
+    private var predDx = 0f
+    private var predDy = 0f
+    private var predRawW = 0
+    private var predRawH = 0
+    private var predRot = 0
+    private var predTsNs = 0L
+    private var kUnrot: DoubleArray? = null
+    private var sceneGain = 1f
+
+    private val renderCallback = Choreographer.FrameCallback { frameTimeNs -> onRenderFrame(frameTimeNs) }
+
     fun start() {
-        ui.value = ScanUiState(active = true, status = "正在启动扫描…")
+        ui.value = ScanUiState(
+            active = true,
+            status = "正在启动扫描…",
+            showBorder = borderMode != 0,
+            borderOnly = borderMode == 2,
+        )
         channel.setScanTap(::onFrame)
         engine.start()
+        if (gyroPredict) gyro.start(context)
     }
 
     fun attachVideoView(view: VideoGlView) {
@@ -97,11 +134,21 @@ class ScanModeController(
 
     /** 宿主退到后台时先收掉视频声音/画面，识别引擎保留，回前台继续。 */
     fun pause() {
+        stopRenderLoop()
+        gyro.stop()
         stopVideo()
+    }
+
+    fun resume() {
+        if (gyroPredict && !gyro.isRunning()) {
+            gyro.start(context)
+        }
     }
 
     fun release() {
         released = true
+        stopRenderLoop()
+        gyro.stop()
         channel.setScanTap(null)
         engine.release()
         stopVideo()
@@ -169,6 +216,7 @@ class ScanModeController(
                 // 目标离开画面后回到全库扫描，否则会一直只比对上一个目标。
                 engine.setPreferred(-1)
             }
+            stopRenderLoop()
             hasSmoothed = false
             ui.value = ui.value.copy(
                 status = statusText(sr),
@@ -176,18 +224,34 @@ class ScanModeController(
                 hit = false,
                 inliers = 0,
                 targetName = "",
+                showBorder = borderMode != 0,
+                borderOnly = borderMode == 2,
             )
             stopVideo()
             return
         }
         val corners = sr!!.result.corners
+        val viewW = videoView?.width ?: 0
+        val viewH = videoView?.height ?: 0
+        val scale = if (viewW > 0 && viewH > 0) {
+            maxOf(viewW.toFloat() / sr.frameW, viewH.toFloat() / sr.frameH)
+        } else {
+            1f
+        }
+        val dx = if (viewW > 0) (viewW - sr.frameW * scale) / 2f else 0f
+        val dy = if (viewH > 0) (viewH - sr.frameH * scale) / 2f else 0f
         val q = ArrayList<Float>(8)
         for (i in 0 until 4) {
-            var x = corners[i * 2] / sr.frameW
-            val y = corners[i * 2 + 1] / sr.frameH
-            if (frontCamera) x = 1f - x
-            q.add(x.coerceIn(0f, 1f))
-            q.add(y.coerceIn(0f, 1f))
+            var x = corners[i * 2]
+            if (frontCamera) x = sr.frameW - x
+            val y = corners[i * 2 + 1]
+            if (viewW > 0 && viewH > 0) {
+                q.add(((x * scale + dx) / viewW).coerceIn(0f, 1f))
+                q.add(((y * scale + dy) / viewH).coerceIn(0f, 1f))
+            } else {
+                q.add((x / sr.frameW).coerceIn(0f, 1f))
+                q.add((y / sr.frameH).coerceIn(0f, 1f))
+            }
         }
         missFrames = 0
         // 轻量低通，压掉逐帧 ORB 抖动；目标丢失时立刻重置。
@@ -203,10 +267,33 @@ class ScanModeController(
             hit = true,
             inliers = sr.result.inliers,
             targetName = name,
+            showBorder = borderMode != 0,
+            borderOnly = borderMode == 2,
         )
         setVideoQuad(q)
         videoView?.let { it.setTargetAspect(sr.targetAspect) }
-        startVideoIfNeeded(sr.storeIdx)
+        if (!ui.value.borderOnly) startVideoIfNeeded(sr.storeIdx)
+        updateVideoGain()
+
+        // 记录这一帧的位姿，渲染循环按陀螺仪增量把框推到上屏时刻。
+        if (viewW > 0 && viewH > 0) {
+            predBase = FloatArray(8)
+            for (i in 0 until 8) {
+                predBase!![i] = if (i % 2 == 0) q[i] * viewW else q[i] * viewH
+            }
+            predS = scale
+            predDx = dx
+            predDy = dy
+            predRawW = sr.rawW
+            predRawH = sr.rawH
+            predRot = sr.rotation
+            predTsNs = if (sr.tsMs > 0) sr.tsMs * 1_000_000L else SystemClock.elapsedRealtimeNanos()
+            predBaseRef = null
+            kUnrot = null
+            Arrays.fill(predDelta, 0f)
+            lastPredQuad = null
+            startRenderLoop()
+        }
     }
 
     private fun statusText(sr: FeatureMatcher.ScanResult?): String {
@@ -228,7 +315,13 @@ class ScanModeController(
             q[i * 2] = normalized[i * 2] * w
             q[i * 2 + 1] = normalized[i * 2 + 1] * h
         }
+        setVideoQuadPx(q)
+    }
+
+    private fun setVideoQuadPx(px: FloatArray) {
+        val view = videoView ?: return
         // 视频四角略微外扩，避免解码器/GL 采样边缘漏出底色。
+        val q = px.copyOf()
         val cx = (q[0] + q[2] + q[4] + q[6]) / 4f
         val cy = (q[1] + q[3] + q[5] + q[7]) / 4f
         for (i in 0 until 4) {
@@ -239,7 +332,7 @@ class ScanModeController(
     }
 
     private fun startVideoIfNeeded(idx: Int) {
-        if (idx < 0) return
+        if (idx < 0 || ui.value.borderOnly) return
         if (idx == videoIdx) return
         if (idx == videoLookupIdx) return
         val videoFile = engine.videoFile(idx)
@@ -320,7 +413,160 @@ class ScanModeController(
         videoLookupIdx = -1
     }
 
+    private fun readBorderMode(): Int {
+        val p = context.getSharedPreferences("artrack", Context.MODE_PRIVATE)
+        return if (p.contains("border_mode")) {
+            p.getInt("border_mode", 0)
+        } else {
+            if (p.getBoolean("border_with_video", false)) 1 else 0
+        }
+    }
+
+    private fun startRenderLoop() {
+        if (renderLoop || !gyroPredict || !gyro.isRunning() || !gyro.available()) return
+        renderLoop = true
+        Choreographer.getInstance().postFrameCallback(renderCallback)
+    }
+
+    private fun stopRenderLoop() {
+        renderLoop = false
+        predBase = null
+        predBaseRef = null
+        Arrays.fill(predDelta, 0f)
+        lastPredQuad = null
+    }
+
+    /**
+     * 每个 vsync 把上一帧位姿按陀螺仪实测转角推到当前时刻。
+     * 预测量是"测量"出来的，不是速度外推，避免像纯速度预测那样冲过头。
+     */
+    private fun onRenderFrame(frameTimeNs: Long) {
+        val view = videoView
+        if (!renderLoop || !hasSmoothed || predBase == null || released || view == null) {
+            stopRenderLoop()
+            return
+        }
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        // 太新（离采集不到 6ms）时预测意义不大，等下一帧。
+        if (nowNs - predTsNs >= 6_000_000L) {
+            val q = predictQuad(nowNs)
+            if (q != null && isConvexQuad(q) && movedEnough(q, lastPredQuad)) {
+                lastPredQuad = q
+                val vw = view.width.toFloat()
+                val vh = view.height.toFloat()
+                if (vw > 0 && vh > 0) {
+                    val nq = ArrayList<Float>(8)
+                    for (i in 0 until 4) {
+                        nq.add((q[i * 2] / vw).coerceIn(0f, 1f))
+                        nq.add((q[i * 2 + 1] / vh).coerceIn(0f, 1f))
+                    }
+                    ui.value = ui.value.copy(quad = nq)
+                    if (videoPlaying()) setVideoQuadPx(q)
+                }
+            }
+        }
+        Choreographer.getInstance().postFrameCallback(renderCallback)
+    }
+
+    private fun predictQuad(nowNs: Long): FloatArray? {
+        if (!gyroPredict || !gyro.available()) return null
+        val base = predBase ?: return null
+        if (predRawW <= 0 || predRawH <= 0) return null
+        return try {
+            if (kUnrot == null) {
+                val info = state().availableCameras.firstOrNull {
+                    it.cameraId == state().currentCameraId
+                }
+                val f35 = info?.focalLength35mmEquivalent ?: 0f
+                val f = if (f35 > 0f) f35 * predRawW / 36.0 else predRawW * 1.2
+                kUnrot = RotationMath.cameraK(f, predRawW / 2.0, predRawH / 2.0)
+            }
+            val targetNs = predTsNs + predSpanMs * 1_000_000L
+            if (targetNs <= predTsNs) return null
+            val h = gyro.predictionHomography(
+                predTsNs, targetNs, predRot, kUnrot, predRawW, predRawH
+            ) ?: return null
+            val sv = doubleArrayOf(
+                predS.toDouble(), 0.0, predDx.toDouble(),
+                0.0, predS.toDouble(), predDy.toDouble(),
+                0.0, 0.0, 1.0
+            )
+            val svi = RotationMath.invert3(sv) ?: return null
+            val hv = RotationMath.mul3(RotationMath.mul3(sv, h), svi)
+            val out = FloatArray(8)
+            val pt = FloatArray(2)
+            for (i in 0 until 4) {
+                if (!Homog.apply(hv, base[i * 2].toDouble(), base[i * 2 + 1].toDouble(), pt)) return null
+                if (abs(pt[0] - base[i * 2]) > 90 || abs(pt[1] - base[i * 2 + 1]) > 90) {
+                    return null
+                }
+                out[i * 2] = pt[0]
+                out[i * 2 + 1] = pt[1]
+            }
+            var maxD = 0f
+            for (i in 0 until 8) {
+                val d = abs(out[i] - base[i])
+                if (d > maxD) maxD = d
+            }
+            if (maxD < PRED_DEAD_PX) {
+                Arrays.fill(predDelta, 0f)
+                return null
+            }
+            val a = if (base !== predBaseRef) 1f else PRED_SMOOTH
+            for (i in 0 until 8) {
+                predDelta[i] += (out[i] - base[i] - predDelta[i]) * a
+                out[i] = base[i] + predDelta[i]
+            }
+            predBaseRef = base
+            out
+        } catch (t: Throwable) {
+            null
+        }
+    }
+
+    private fun isConvexQuad(q: FloatArray): Boolean {
+        var sign = 0
+        for (i in 0 until 4) {
+            val x0 = q[i * 2]
+            val y0 = q[i * 2 + 1]
+            val x1 = q[((i + 1) % 4) * 2]
+            val y1 = q[((i + 1) % 4) * 2 + 1]
+            val x2 = q[((i + 2) % 4) * 2]
+            val y2 = q[((i + 2) % 4) * 2 + 1]
+            val cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1)
+            val s = if (cross > 0) 1 else -1
+            if (sign == 0) sign = s else if (s != sign) return false
+        }
+        return true
+    }
+
+    private fun movedEnough(q: FloatArray, last: FloatArray?): Boolean {
+        if (last == null) return true
+        for (i in 0 until 8) {
+            if (abs(q[i] - last[i]) > 0.3f) return true
+        }
+        return false
+    }
+
+    private fun updateVideoGain() {
+        val view = videoView ?: return
+        if (!videoPlaying()) return
+        val luma = engine.sceneLuma
+        if (luma <= 1f) return
+        val target = 118f
+        val raw = (luma / target).coerceIn(0.35f, 1f)
+        val g = 1f - (1f - raw) / 3f
+        sceneGain += (g - sceneGain) * 0.06f
+        view.setBrightness(sceneGain)
+    }
+
+    private fun videoPlaying(): Boolean {
+        return videoIdx >= 0 && videoOverlay?.isPlaying == true
+    }
+
     companion object {
         private const val TAG = "PhotonScanMode"
+        private const val PRED_DEAD_PX = 1.6f
+        private const val PRED_SMOOTH = 0.55f
     }
 }

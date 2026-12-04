@@ -481,6 +481,7 @@ fun CameraScreen(
     // 从后台返回时检查并恢复相机，刷新最新照片
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.checkAndRecoverCamera()
+        viewModel.resumeScanPlayback()
         viewModel.setLocationTrackingForeground(true)
         galleryViewModel.refreshLatestPhoto()
 
@@ -3132,7 +3133,7 @@ private fun ScanOverlay(
     val accent = AccentColor
     Box(modifier) {
         Canvas(Modifier.matchParentSize()) {
-            if (ui.quad.size == 8) {
+            if (ui.quad.size == 8 && ui.showBorder) {
                 val q = ui.quad
                 val path = Path()
                 path.moveTo(q[0] * size.width, q[1] * size.height)
