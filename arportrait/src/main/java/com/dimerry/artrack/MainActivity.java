@@ -122,6 +122,8 @@ public class MainActivity extends ComponentActivity {
     private LinearLayout metricRow;
     private View viewfinder;
     private TextView statusText;
+    /** 扫描模式把状态放在取景器内部，顶栏只保留 Photon 风格的闪光灯/设置按钮。 */
+    private TextView scanStatusText;
     private TextView metricText;
     private TextView zoomBadge;
     private ImageView flashBtn;
@@ -726,6 +728,16 @@ public class MainActivity extends ComponentActivity {
             }
             return true;
         });
+        // 顶栏状态文字被隐藏后，取景器内的状态仍要实时同步（文案和颜色）。
+        statusText.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(android.text.Editable s) {
+                if (scanStatusText == null) return;
+                scanStatusText.setText(statusText.getText());
+                scanStatusText.setTextColor(statusText.getCurrentTextColor());
+            }
+        });
         refreshScanChip();
 
         // 扫描模式下用系统返回手势/返回键退出（全屏相机没有别的出口）
@@ -877,8 +889,7 @@ public class MainActivity extends ComponentActivity {
         scanZoomScroll.setHorizontalScrollBarEnabled(false);
         scanZoomScroll.setClipToPadding(false);
         scanZoomScroll.setFillViewport(true);
-        scanZoomScroll.setPadding(dpH(6), dpH(4), dpH(6), dpH(4));
-        scanZoomScroll.setBackground(UiKit.glass(this, 18f));
+        scanZoomScroll.setPadding(dpH(6), 0, dpH(6), 0);
         scanZoomRow = new LinearLayout(this);
         scanZoomRow.setOrientation(LinearLayout.HORIZONTAL);
         scanZoomRow.setGravity(Gravity.CENTER);
@@ -906,6 +917,24 @@ public class MainActivity extends ComponentActivity {
         saLp.bottomMargin = dpH(14);
         previewBox.addView(scanAlbumBtn, saLp);
         scanAlbumBtn.setVisibility(View.GONE);
+
+        // 扫描状态：贴取景器内侧下方（焦距条下面），不再占用顶栏中间。
+        scanStatusText = new TextView(this);
+        scanStatusText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        scanStatusText.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        scanStatusText.setSingleLine(true);
+        scanStatusText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        scanStatusText.setTextColor(Color.parseColor("#D9FFFFFF"));
+        scanStatusText.setPadding(dpH(10), dpH(5), dpH(10), dpH(5));
+        scanStatusText.setBackground(UiKit.glass(this, 12f));
+        scanStatusText.setVisibility(View.GONE);
+        FrameLayout.LayoutParams sstLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sstLp.gravity = Gravity.TOP | Gravity.START;
+        sstLp.leftMargin = dpH(14);
+        sstLp.topMargin = dpH(54);
+        previewBox.addView(scanStatusText, sstLp);
+        scanStatusText.setOnClickListener(v -> toggleMetrics());
 
         // 专业模式：取景框右侧竖排参数，贴着画面右边自上而下，字体统一顺时针转 90°
         proColumn = new LinearLayout(this);
@@ -2359,6 +2388,17 @@ public class MainActivity extends ComponentActivity {
         int chrome = scanMode ? View.GONE : View.VISIBLE;
         if (consoleUi != null) consoleUi.setVisibility(chrome);
         if (shutter != null) shutter.setVisibility(chrome);
+        if (statusText != null) statusText.setVisibility(scanMode ? View.GONE : View.VISIBLE);
+        if (scanStatusText != null) scanStatusText.setVisibility(scanMode ? View.VISIBLE : View.GONE);
+        if (previewBox != null) {
+            // 扫描页沿用 Photon Camera 的直角取景框；拍照页保留旧版的圆角卡片。
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.RECTANGLE);
+            bg.setCornerRadius(dpH(scanMode ? 0 : 18));
+            bg.setColor(Color.BLACK);
+            previewBox.setBackground(bg);
+            previewBox.setClipToOutline(true);
+        }
         if (scanZoomScroll != null) {
             scanZoomScroll.setVisibility(scanMode ? View.VISIBLE : View.GONE);
         }

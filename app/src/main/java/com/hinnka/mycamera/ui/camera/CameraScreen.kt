@@ -1656,6 +1656,18 @@ fun CameraScreen(
                     }
 
                     LutSwipeIndicator(state = lutSwipeState)
+
+                    // 焦距/变焦条：放在取景器内部顶端，位置与 Photon Camera 一致。
+                    if (!isXpan && showShootingControls) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            zoomBar()
+                        }
+                    }
                 }
             }
 
@@ -1931,17 +1943,8 @@ fun CameraScreen(
                     lutBackdropBottomLeft = coordinates.positionInRoot() +
                         Offset(0f, (coordinates.size.height - bottomPadding).toFloat())
                 },
-                zoomBar = {
-                    // Panel visibility changes the zoom content, not the space used to
-                    // position the parameter row beneath it. XPAN has no horizontal bar.
-                    Box(
-                        modifier = if (isXpan) Modifier else Modifier
-                            .fillMaxWidth()
-                            .height(CameraControlsLayoutDefaults.ZoomBarHeight)
-                    ) {
-                        zoomBar()
-                    }
-                },
+                // 焦距/变焦条已移到取景器内部顶端；底部不再保留它的布局高度。
+                zoomBar = {},
                 parameterRuler = {
                     AnimatedVisibility(
                         visible = showParameterRuler,
