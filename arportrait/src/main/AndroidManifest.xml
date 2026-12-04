@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application>
+        <activity
+            android:name=".MainActivity"
+            android:exported="false"
+            android:label="@string/ar_target_scan_title"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
+            android:theme="@style/ArAppTheme" />
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="@string/ar_settings_title"
+            android:screenOrientation="portrait"
+            android:theme="@style/ArSettingsTheme" />
+
+        <activity
+            android:name=".CloudAlbumActivity"
+            android:exported="false"
+            android:label="@string/ar_cloud_album_title"
+            android:screenOrientation="portrait"
+            android:theme="@style/ArSettingsTheme" />
+
+        <activity
+            android:name=".VideoPlayerActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:theme="@style/ArAppTheme" />
+
+        <activity
+            android:name=".TrashActivity"
+            android:exported="false"
+            android:label="@string/ar_trash_title"
+            android:screenOrientation="portrait"
+            android:theme="@style/ArSettingsTheme" />
+
+        <activity
+            android:name=".FamilyActivity"
+            android:exported="false"
+            android:label="@string/ar_family_title"
+            android:screenOrientation="portrait"
+            android:theme="@style/ArSettingsTheme" />
+    </application>
+</manifest>

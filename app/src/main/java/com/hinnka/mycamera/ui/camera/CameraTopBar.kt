@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -56,6 +57,7 @@ fun CameraTopBar(
     onVideoResolutionClick: () -> Unit,
     onVideoFpsClick: () -> Unit,
     onSettingsClick: () -> Unit,
+    onTargetScanClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (captureMode == CaptureMode.VIDEO) {
@@ -149,6 +151,18 @@ fun CameraTopBar(
                 contentDescription = stringResource(R.string.switch_camera),
                 modifier = Modifier.size(20.dp).autoRotate(),
                 tint = Color.White.copy(alpha = if (cameraSwitchEnabled) 1f else 0.3f)
+            )
+        }
+
+        PhysicalButton(
+            modifier = Modifier.size(36.dp),
+            onClick = onTargetScanClick
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = stringResource(R.string.settings_ar_target_scan),
+                modifier = Modifier.size(20.dp).autoRotate(),
+                tint = Color.White
             )
         }
 

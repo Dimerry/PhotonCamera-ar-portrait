@@ -29,6 +29,8 @@ class MyCameraApplication : Application() {
         super.onCreate()
         StartupTrace.mark("Application.onCreate start")
         instance = this
+        com.dimerry.artrack.Trace.init(this)
+        com.dimerry.artrack.CrashLog.install(this)
         StartupTrace.measure("BuglyHelper.init") {
             BuglyHelper.init(this)
         }

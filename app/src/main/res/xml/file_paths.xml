@@ -4,4 +4,16 @@
     <cache-path name="shared_images" path="shared/" />
     <cache-path name="updates" path="updates/" />
     <external-files-path name="downloaded_updates" path="Download/updates/" />
+    <!-- ar-portrait 设置/云端相册/目标库缓存，沿用同一个 FileProvider -->
+    <cache-path name="ar_album" path="album/" />
+    <cache-path name="ar_shots" path="shots/" />
+    <cache-path name="ar_clips" path="clips/" />
+    <cache-path name="ar_upload" path="upload/" />
+    <cache-path name="ar_update" path="update/" />
+    <files-path name="ar_targets" path="targets/" />
+    <files-path name="ar_album_files" path="album/" />
+    <files-path name="ar_cloud_files" path="cloud/" />
+    <files-path name="ar_videos_files" path="videos/" />
+    <files-path name="ar_captures" path="captures/" />
+    <files-path name="ar_saved_clips" path="clips/" />
 </paths>

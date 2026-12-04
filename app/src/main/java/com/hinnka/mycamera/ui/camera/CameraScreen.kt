@@ -251,6 +251,7 @@ fun CameraScreen(
     onToolboxClick: () -> Unit,
     onPresetEditClick: (String?) -> Unit,
     onPresetManagementClick: () -> Unit,
+    onTargetScanClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val preferencesRepository = rememberUserPreferencesRepository()
@@ -1059,6 +1060,7 @@ fun CameraScreen(
                 onSettingsClick = {
                     activePanel = if (activePanel == ActivePanel.SETTINGS) ActivePanel.NONE else ActivePanel.SETTINGS
                 },
+                onTargetScanClick = onTargetScanClick,
                 modifier = Modifier
                     .padding(top = topSafePadding)
                     .offset(y = topBarOffset)

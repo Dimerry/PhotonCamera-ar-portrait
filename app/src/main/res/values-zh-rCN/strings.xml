@@ -1546,4 +1546,9 @@
     <string name="camera_looks_more">更多</string>
     <string name="camera_looks_collapse">收起</string>
     <string name="camera_white_balance_auto">自动</string>
+    <string name="settings_ar_section_title">AR 相册</string>
+    <string name="settings_ar_target_scan">目标扫描</string>
+    <string name="settings_ar_target_scan_description">对准纸质照片即可识别目标并原位播放 AR 视频</string>
+    <string name="settings_ar_album_settings">AR 相册设置</string>
+    <string name="settings_ar_album_settings_description">服务器、账号、目标库同步、上传与更新</string>
 </resources>
