@@ -97,7 +97,7 @@ import kotlin.math.roundToInt
  * 相册 Tab
  */
 enum class GalleryTab {
-    PHOTON, SYSTEM
+    PHOTON, SYSTEM, AR
 }
 
 enum class GalleryBatchOperation {
@@ -172,7 +172,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     var showWatermarkSheet by mutableStateOf(false)
 
     // 当前选中的 Tab
-    var selectedTab by mutableStateOf(GalleryTab.PHOTON)
+    var selectedTab by mutableStateOf(GalleryTab.SYSTEM)
         private set
 
     // 照片列表
@@ -1025,6 +1025,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         when (selectedTab) {
             GalleryTab.SYSTEM -> loadSystemPhotos(reset = true)
             GalleryTab.PHOTON -> loadPhotos(reset = true)
+            GalleryTab.AR -> Unit
         }
     }
 

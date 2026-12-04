@@ -767,6 +767,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         scanModeController?.pause()
     }
 
+    fun resumeScanPlayback() {
+        scanModeController?.resume()
+    }
+
     val livePhotoRecorder get() = cameraController.livePhotoRecorder
     val realtimeStabilizationCoordinator get() = cameraController.realtimeStabilizationCoordinator
     val previewYuvChannel get() = cameraController.previewYuvChannel

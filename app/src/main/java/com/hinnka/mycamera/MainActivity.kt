@@ -688,9 +688,7 @@ fun NavigationHost(
                             viewModel = cameraViewModel,
                             galleryViewModel = galleryViewModel,
                             onGalleryClick = {
-                                context.startActivity(
-                                    Intent(context, com.dimerry.artrack.CloudAlbumActivity::class.java)
-                                )
+                                navController.navigate(Routes.GALLERY)
                             },
                             onSettingsClick = {
                                 navController.navigate(Routes.SETTINGS)
@@ -744,9 +742,7 @@ fun NavigationHost(
                         viewModel = cameraViewModel,
                         galleryViewModel = galleryViewModel,
                         onGalleryClick = {
-                            context.startActivity(
-                                Intent(context, com.dimerry.artrack.CloudAlbumActivity::class.java)
-                            )
+                            navController.navigate(Routes.GALLERY)
                         },
                         onSettingsClick = {
                             navController.navigate(Routes.SETTINGS)
@@ -797,6 +793,11 @@ fun NavigationHost(
                             navController.navigate(Routes.photoDetail(galleryViewModel.selectedTab, 0, photoId))
                         }
                         navController.navigate(Routes.PHOTO_EDIT)
+                    },
+                    onArAlbumClick = {
+                        context.startActivity(
+                            Intent(context, com.dimerry.artrack.CloudAlbumActivity::class.java)
+                        )
                     }
                 )
             }

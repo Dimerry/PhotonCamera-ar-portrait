@@ -43,6 +43,10 @@ class ScanEngine(
     private val engineLock = Any()
     private val preferred = AtomicInteger(-1)
 
+    /** 最新分析帧的平均亮度，视频叠加层用它做曝光匹配。 */
+    @Volatile var sceneLuma: Float = 0f
+        private set
+
     @Volatile private var matcher: FeatureMatcher? = null
     @Volatile private var engine: TrackerEngine? = null
     @Volatile private var matcherLoading = true
@@ -133,6 +137,17 @@ class ScanEngine(
     }
 
     private fun processLocked(frame: Frame) {
+        var sum = 0L
+        var count = 0
+        val lumaStep = maxOf(1, frame.y.size / 4096)
+        var li = 0
+        while (li < frame.y.size) {
+            sum += (frame.y[li].toInt() and 0xFF)
+            count++
+            li += lumaStep
+        }
+        if (count > 0) sceneLuma = sum.toFloat() / count
+
         val en = engine ?: return
         val src = Mat(frame.height, frame.width, CvType.CV_8UC1)
         try {
