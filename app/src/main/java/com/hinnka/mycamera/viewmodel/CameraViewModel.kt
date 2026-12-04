@@ -107,6 +107,8 @@ import com.hinnka.mycamera.raw.SpectralFilmTuning
 import com.hinnka.mycamera.raw.fotufilm.FotufilmDocument
 import com.hinnka.mycamera.raw.fotufilm.FotufilmDocumentStorage
 import com.hinnka.mycamera.screencapture.PhantomPipCrop
+import com.hinnka.mycamera.scan.ScanModeController
+import com.hinnka.mycamera.scan.ScanUiState
 import com.hinnka.mycamera.stabilization.ExternalLensStabilizationConfig
 import com.hinnka.mycamera.ui.camera.CameraGLSurfaceView
 import com.hinnka.mycamera.ui.camera.ZoomDisplayMode
@@ -691,6 +693,80 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var locationTrackingForeground = false
 
     val state: StateFlow<CameraState> = cameraController.state
+
+    private val _scanMode = MutableStateFlow(false)
+    val scanMode = _scanMode.asStateFlow()
+    private val _scanUi = MutableStateFlow(ScanUiState())
+    val scanUi = _scanUi.asStateFlow()
+    private var scanModeController: ScanModeController? = null
+    private var scanRestorePreviewStabilization = false
+    private var scanRestoreRaw = false
+    private var scanRestoreUltraHighResolution = false
+
+    fun toggleScanMode() {
+        setScanMode(!_scanMode.value)
+    }
+
+    /**
+     * 扫描模式直接复用当前相机页：只把预览 YUV 帧接到识别引擎，
+     * 同时关掉拍照/专业/超高像素这些与扫描无关的输出。
+     */
+    fun setScanMode(enabled: Boolean) {
+        if (_scanMode.value == enabled) return
+        if (enabled) {
+            val current = state.value
+            // 录制/处理中不切扫描，避免把视频管线强切到照片模式。
+            if (current.videoRecordingState.isRecording || current.videoRecordingState.isProcessing) return
+            if (current.captureMode == CaptureMode.VIDEO) {
+                setCaptureMode(CaptureMode.PHOTO)
+            }
+            // 照片预览防抖会独占 YUV 帧，扫描就拿不到了；退出扫描时恢复用户设置。
+            scanRestorePreviewStabilization = current.isPhotoPreviewStabilizationEnabled
+            if (scanRestorePreviewStabilization) {
+                setPhotoPreviewStabilizationEnabled(false)
+            }
+            scanRestoreRaw = current.isRawCaptureEnabled
+            scanRestoreUltraHighResolution = current.ultraHighResolutionEnabled
+            if (scanRestoreRaw || scanRestoreUltraHighResolution) {
+                setShootingMode(CaptureMode.PHOTO, useRaw = false, ultraHighResolution = false)
+            }
+            _scanMode.value = true
+            val controller = ScanModeController(
+                getApplication(),
+                cameraController.previewYuvChannel,
+                { state.value },
+                _scanUi,
+            )
+            scanModeController = controller
+            controller.start()
+        } else {
+            _scanMode.value = false
+            scanModeController?.release()
+            scanModeController = null
+            if (scanRestorePreviewStabilization) {
+                setPhotoPreviewStabilizationEnabled(true)
+            }
+            scanRestorePreviewStabilization = false
+            if (scanRestoreRaw || scanRestoreUltraHighResolution) {
+                setShootingMode(
+                    CaptureMode.PHOTO,
+                    useRaw = scanRestoreRaw.takeIf { !scanRestoreUltraHighResolution },
+                    ultraHighResolution = scanRestoreUltraHighResolution,
+                )
+            }
+            scanRestoreRaw = false
+            scanRestoreUltraHighResolution = false
+        }
+    }
+
+    fun attachScanVideoView(view: com.dimerry.artrack.VideoGlView) {
+        scanModeController?.attachVideoView(view)
+    }
+
+    fun pauseScanPlayback() {
+        scanModeController?.pause()
+    }
+
     val livePhotoRecorder get() = cameraController.livePhotoRecorder
     val realtimeStabilizationCoordinator get() = cameraController.realtimeStabilizationCoordinator
     val previewYuvChannel get() = cameraController.previewYuvChannel
@@ -3075,6 +3151,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun capture() {
+        // 扫描模式没有快门，音量键/外接快门也不应触发拍照或录像。
+        if (_scanMode.value) return
         if (state.value.captureMode == CaptureMode.VIDEO) {
             if (state.value.videoRecordingState.isProcessing) {
                 return
@@ -6269,6 +6347,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         cameraErrorRecoveryJob?.cancel()
         previewEyeFocusProcessor.close()
         locationManager.stopUpdates()
+        scanModeController?.release()
+        scanModeController = null
         cameraController.release()
         contentRepository.lutManager.clearCache()
         contentRepository.frameManager.clearCache()

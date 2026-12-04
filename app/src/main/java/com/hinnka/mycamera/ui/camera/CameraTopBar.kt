@@ -58,6 +58,7 @@ fun CameraTopBar(
     onVideoFpsClick: () -> Unit,
     onSettingsClick: () -> Unit,
     onTargetScanClick: () -> Unit,
+    scanMode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (captureMode == CaptureMode.VIDEO) {
@@ -102,43 +103,46 @@ fun CameraTopBar(
             )
         }
 
-        PhysicalButton(
-            modifier = Modifier.size(36.dp),
-            onClick = onTimerToggle
-        ) {
-            if (timerSeconds > 0) {
-                Text(
-                    text = "${timerSeconds}s",
-                    color = AccentColor,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.autoRotate()
-                )
-            } else {
+        if (!scanMode) {
+            PhysicalButton(
+                modifier = Modifier.size(36.dp),
+                onClick = onTimerToggle
+            ) {
+                if (timerSeconds > 0) {
+                    Text(
+                        text = "${timerSeconds}s",
+                        color = AccentColor,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.autoRotate()
+                    )
+                } else {
+                    Icon(
+                        imageVector = AppIcons.Timer,
+                        contentDescription = stringResource(R.string.timer),
+                        modifier = Modifier.size(20.dp).autoRotate(),
+                        tint = Color.White
+                    )
+                }
+            }
+
+            PhysicalButton(
+                modifier = Modifier.size(36.dp),
+                onClick = onLivePhotoToggle,
+                enabled = livePhotoToggleEnabled
+            ) {
                 Icon(
-                    imageVector = AppIcons.Timer,
-                    contentDescription = stringResource(R.string.timer),
+                    painterResource(R.drawable.ic_live_photo),
+                    contentDescription = stringResource(R.string.settings_use_live_photo),
                     modifier = Modifier.size(20.dp).autoRotate(),
-                    tint = Color.White
+                    tint = when {
+                        !livePhotoToggleEnabled -> Color.White.copy(alpha = 0.3f)
+                        useLivePhoto -> AccentColor
+                        else -> Color.White
+                    }
                 )
             }
-        }
 
-        PhysicalButton(
-            modifier = Modifier.size(36.dp),
-            onClick = onLivePhotoToggle,
-            enabled = livePhotoToggleEnabled
-        ) {
-            Icon(
-                painterResource(R.drawable.ic_live_photo),
-                contentDescription = stringResource(R.string.settings_use_live_photo),
-                modifier = Modifier.size(20.dp).autoRotate(),
-                tint = when {
-                    !livePhotoToggleEnabled -> Color.White.copy(alpha = 0.3f)
-                    useLivePhoto -> AccentColor
-                    else -> Color.White
-                }
-            )
         }
 
         PhysicalButton(
@@ -162,7 +166,7 @@ fun CameraTopBar(
                 imageVector = Icons.Default.Search,
                 contentDescription = stringResource(R.string.settings_ar_target_scan),
                 modifier = Modifier.size(20.dp).autoRotate(),
-                tint = Color.White
+                tint = if (scanMode) AccentColor else Color.White
             )
         }
 

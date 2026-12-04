@@ -15,14 +15,15 @@ fun CameraParameterBarVerticel(
     selectedParameter: CameraParameter?,
     onParameterClick: (CameraParameter) -> Unit,
     onWhiteBalanceLongClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showManualParameters: Boolean = true
 ) {
     Column(
         modifier = modifier.verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        cameraParameterItems(state).forEach { item ->
+        cameraParameterItems(state, showManualParameters).forEach { item ->
             ParameterItem(
                 item = item,
                 isSelected = selectedParameter == item.parameter,

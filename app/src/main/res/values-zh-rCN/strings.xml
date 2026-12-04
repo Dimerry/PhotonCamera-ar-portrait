@@ -52,6 +52,8 @@
     <string name="video_option_off">关</string>
     <string name="video_aspect_16_9">16:9</string>
     <string name="video_aspect_21_9">21:9</string>
+    <string name="video_aspect_2_3">2:3</string>
+    <string name="video_aspect_1_1">1:1</string>
     <string name="video_aspect_open_gate">片门全开</string>
     <string name="video_resolution_max">最大</string>
     <string name="video_log_off">关闭</string>

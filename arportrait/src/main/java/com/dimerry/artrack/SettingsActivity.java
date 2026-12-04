@@ -199,13 +199,8 @@ public class SettingsActivity extends ComponentActivity {
                 syncRow(logged),
         });
 
-        // ---- 拍摄 ----
-        addSection("拍摄", new View[]{
-                row("动态照片", captureMotion() ? "开启（快门前后各 1.5 秒）" : "关闭（长按拍摄视频）", null,
-                        v -> {
-                            sp.edit().putBoolean(K_HEIF, !captureMotion()).apply();
-                            refresh();
-                        }),
+        // ---- 追踪 ----
+        addSection("追踪", new View[]{
                 row("陀螺仪补偿", gyroPredict() ? "开启（扫视时四角更跟手）" : "关闭",
                         gyroPredict() ? UiKit.OK : null, v -> {
                             sp.edit().putBoolean(K_PREDICT, !gyroPredict()).apply();
@@ -226,14 +221,6 @@ public class SettingsActivity extends ComponentActivity {
 
         // ---- 关于 ----
         addSection("关于", new View[]{
-                row("版本", versionName(), null, null),
-                row("模式", ModeKit.themeModeLabel(this), null, v -> {
-                    ModeKit.setThemeMode(this, ModeKit.nextThemeMode(this));
-                    recreate();
-                }),
-                // 合入 Photon Camera 后由宿主统一发版，旧版独立更新源会装错包，先关闭入口。
-                row("检查更新", "由 Photon Camera 统一更新", null,
-                        v -> toast("当前为 Photon Camera 实验版，更新由宿主应用统一处理")),
                 row("错误日志", "崩溃与运行轨迹", null, v -> crashDialog()),
         });
     }
