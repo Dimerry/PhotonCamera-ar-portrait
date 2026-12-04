@@ -718,6 +718,8 @@ private fun videoAspectRatioLabel(aspectRatio: VideoAspectRatio): String {
     return when (aspectRatio) {
         VideoAspectRatio.RATIO_16_9 -> stringResource(R.string.video_aspect_16_9)
         VideoAspectRatio.RATIO_21_9 -> stringResource(R.string.video_aspect_21_9)
+        VideoAspectRatio.RATIO_2_3 -> stringResource(R.string.video_aspect_2_3)
+        VideoAspectRatio.RATIO_1_1 -> stringResource(R.string.video_aspect_1_1)
         VideoAspectRatio.OPEN_GATE -> stringResource(R.string.video_aspect_open_gate)
     }
 }

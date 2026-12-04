@@ -65,6 +65,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -86,11 +87,15 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import coil.compose.AsyncImage
+import com.hinnka.mycamera.ui.components.PhysicalButton
+import com.hinnka.mycamera.ui.icons.AppIcons
 import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.ui.theme.accentContentColor
 import com.hinnka.mycamera.MyCameraApplication
@@ -112,6 +117,7 @@ import com.hinnka.mycamera.ui.components.*
 import com.hinnka.mycamera.utils.OrientationObserver
 import com.hinnka.mycamera.viewmodel.CameraViewModel
 import com.hinnka.mycamera.viewmodel.GalleryViewModel
+import com.hinnka.mycamera.scan.ScanUiState
 import com.hinnka.mycamera.video.CaptureMode
 import com.hinnka.mycamera.video.VideoAspectRatio
 import com.hinnka.mycamera.video.VideoFpsPreset
@@ -125,7 +131,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.*
-import com.hinnka.mycamera.ui.icons.AppIcons
 
 /**
  * 主相机界面
@@ -258,6 +263,8 @@ fun CameraScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state by viewModel.state.collectAsState()
+    val scanMode by viewModel.scanMode.collectAsState()
+    val scanUi by viewModel.scanUi.collectAsState()
     val isCameraInitialized by viewModel.isInitialized.collectAsState()
     val latestPhoto by galleryViewModel.latestPhoto.collectAsState()
     var showLevelIndicator by rememberPreference(UserPreferences::showLevelIndicator)
@@ -338,6 +345,7 @@ fun CameraScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         lensSwitchTransition.cancel()
         viewModel.pauseCameraScreen()
+        viewModel.pauseScanPlayback()
         viewModel.setLocationTrackingForeground(false)
     }
     LaunchedEffect(viewModel, context) {
@@ -419,6 +427,13 @@ fun CameraScreen(
     }
     BackHandler(enabled = activePanel == ActivePanel.FILTERS || activePanel == ActivePanel.SETTINGS) {
         activePanel = ActivePanel.NONE
+    }
+
+    BackHandler(enabled = scanMode && activePanel == ActivePanel.NONE) {
+        viewModel.setScanMode(false)
+    }
+    LaunchedEffect(scanMode) {
+        if (scanMode) activePanel = ActivePanel.NONE
     }
     var selectedParameter by remember { mutableStateOf(CameraParameter.EXPOSURE_COMPENSATION) }
     var showParameterRuler by remember(state.captureMode, state.useRaw, state.ultraHighResolutionEnabled) {
@@ -973,6 +988,12 @@ fun CameraScreen(
                 showParameterRuler = false
             }
         }
+        // 普通拍照模式不显示 TV / EV / ISO / AF / AWB 参数条；专业模式和视频模式保留。
+        LaunchedEffect(state.isProfessionalMode, state.captureMode) {
+            if (!state.isProfessionalMode && state.captureMode != CaptureMode.VIDEO) {
+                showParameterRuler = false
+            }
+        }
 
         val density = LocalDensity.current
         val width = with(density) { constraints.maxWidth.toDp() }
@@ -1060,7 +1081,8 @@ fun CameraScreen(
                 onSettingsClick = {
                     activePanel = if (activePanel == ActivePanel.SETTINGS) ActivePanel.NONE else ActivePanel.SETTINGS
                 },
-                onTargetScanClick = onTargetScanClick,
+                onTargetScanClick = { viewModel.toggleScanMode() },
+                scanMode = scanMode,
                 modifier = Modifier
                     .padding(top = topSafePadding)
                     .offset(y = topBarOffset)
@@ -1207,7 +1229,9 @@ fun CameraScreen(
                 state = state,
                 selectedParameter = activeParameter,
                 onParameterClick = onParameterClick,
-                onWhiteBalanceLongClick = onWhiteBalanceLongClick
+                onWhiteBalanceLongClick = onWhiteBalanceLongClick,
+                showManualParameters = state.isProfessionalMode ||
+                    state.captureMode == CaptureMode.VIDEO
             )
         }
 
@@ -1657,6 +1681,23 @@ fun CameraScreen(
 
                     LutSwipeIndicator(state = lutSwipeState)
 
+                    if (scanMode) {
+                        // 叠加视频优先，识别框和状态画在最上层。
+                        AndroidView(
+                            factory = { ctx ->
+                                com.dimerry.artrack.VideoGlView(ctx).also {
+                                    viewModel.attachScanVideoView(it)
+                                }
+                            },
+                            modifier = Modifier.matchParentSize()
+                        )
+                        ScanOverlay(
+                            ui = scanUi,
+                            onGalleryClick = onGalleryClick,
+                            modifier = Modifier.matchParentSize().zIndex(1f)
+                        )
+                    }
+
                     // 焦距/变焦条：放在取景器内部顶端，位置与 Photon Camera 一致。
                     if (!isXpan && showShootingControls) {
                         Box(
@@ -1671,7 +1712,7 @@ fun CameraScreen(
                 }
             }
 
-            if (isXpan) {
+            if (isXpan && !scanMode) {
                 // Center both side bars in the space above the capture controls, which
                 // overlap the lower part of the XPAN viewfinder.
                 val sideControlsBottom = minOf(
@@ -1718,6 +1759,8 @@ fun CameraScreen(
                             },
                             onParameterClick = onParameterClick,
                             onWhiteBalanceLongClick = onWhiteBalanceLongClick,
+                            showManualParameters = state.isProfessionalMode ||
+                                state.captureMode == CaptureMode.VIDEO,
                         )
                     }
                 }
@@ -1934,7 +1977,8 @@ fun CameraScreen(
 
             topBar()
 
-            CameraBottomControlsLayout(
+            if (!scanMode) {
+                CameraBottomControlsLayout(
                 viewfinderBottom = viewfinderTop + cardHeight,
                 capturePlacement = capturePlacement,
                 modifier = Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
@@ -1947,7 +1991,7 @@ fun CameraScreen(
                 zoomBar = {},
                 parameterRuler = {
                     AnimatedVisibility(
-                        visible = showParameterRuler,
+                        visible = showParameterRuler && !scanMode,
                         enter = expandVertically(
                             animationSpec = tween(220, easing = FastOutSlowInEasing),
                             expandFrom = Alignment.Bottom
@@ -1970,17 +2014,20 @@ fun CameraScreen(
                 },
                 parameterBar = {
                     AnimatedVisibility(
-                        visible = showShootingControls && !isXpan,
+                        visible = showShootingControls && !isXpan && !scanMode &&
+                            (state.isProfessionalMode || state.isApertureAdjustable ||
+                                state.captureMode == CaptureMode.VIDEO),
                         enter = fadeIn(tween(120)),
                         exit = ExitTransition.None
                     ) {
                         parameterBar(selectedParameter.takeIf { showParameterRuler }, onParameterClick)
                     }
                 },
-                captureControls = {
-                    controls(Modifier.fillMaxWidth())
-                }
-            )
+                    captureControls = {
+                        controls(Modifier.fillMaxWidth())
+                    }
+                )
+            }
         }
         // TopSheet for settings
         CameraTopSheet(
@@ -3074,4 +3121,58 @@ private fun Context.findActivity(): Activity? {
         context = context.baseContext
     }
     return null
+}
+
+@Composable
+private fun ScanOverlay(
+    ui: ScanUiState,
+    onGalleryClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = AccentColor
+    Box(modifier) {
+        Canvas(Modifier.matchParentSize()) {
+            if (ui.quad.size == 8) {
+                val q = ui.quad
+                val path = Path()
+                path.moveTo(q[0] * size.width, q[1] * size.height)
+                path.lineTo(q[2] * size.width, q[3] * size.height)
+                path.lineTo(q[4] * size.width, q[5] * size.height)
+                path.lineTo(q[6] * size.width, q[7] * size.height)
+                path.close()
+                drawPath(path, color = accent, style = Stroke(width = 2.5f * density))
+                for (i in 0 until 4) {
+                    drawCircle(
+                        color = accent,
+                        radius = 3f * density,
+                        center = Offset(q[i * 2] * size.width, q[i * 2 + 1] * size.height),
+                    )
+                }
+            }
+        }
+        Text(
+            text = ui.status,
+            color = Color.White,
+            fontSize = 12.sp,
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 16.dp, top = 56.dp)
+                .background(Color.Black.copy(alpha = 0.42f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+        )
+        PhysicalButton(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 16.dp, bottom = 16.dp)
+                .size(44.dp),
+            onClick = onGalleryClick,
+        ) {
+            Icon(
+                imageVector = AppIcons.PhotoLibrary,
+                contentDescription = stringResource(R.string.gallery),
+                modifier = Modifier.size(20.dp),
+                tint = Color.White,
+            )
+        }
+    }
 }

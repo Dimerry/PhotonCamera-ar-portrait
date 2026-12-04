@@ -882,13 +882,12 @@ fun NavigationHost(
                         navController.popBackStack()
                     },
                     onTargetScanClick = {
-                                context.startActivity(
-                                    Intent(context, com.dimerry.artrack.MainActivity::class.java).apply {
-                                        putExtra(com.dimerry.artrack.MainActivity.EXTRA_START_SCAN, true)
-                                        putExtra(com.dimerry.artrack.MainActivity.EXTRA_SCAN_BACK_FINISH, true)
-                                    }
-                                )
-                            },
+                        // 扫描模式现在活在相机页里，设置里的入口直接回相机并打开扫描。
+                        cameraViewModel.setScanMode(true)
+                        if (!navController.popBackStack(Routes.CAMERA, false)) {
+                            navController.navigate(Routes.CAMERA)
+                        }
+                    },
                     onArSettingsClick = {
                         context.startActivity(
                             Intent(context, com.dimerry.artrack.SettingsActivity::class.java)

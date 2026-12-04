@@ -12,11 +12,36 @@ class PreviewYuvFrameChannel {
         get() = listener.get()
         set(value) { listener.set(value) }
 
+    /** 扫描模式额外租一份最新帧；回调方负责 close()，不能影响预览消费者。 */
+    private val scanTap = AtomicReference<((StabilizationImageReader.AcquiredImage) -> Unit)?>(null)
+
+    internal fun setScanTap(tap: ((StabilizationImageReader.AcquiredImage) -> Unit)?) {
+        scanTap.set(tap)
+    }
+
     internal fun clearListener(expected: () -> Unit): Boolean = listener.compareAndSet(expected, null)
 
     internal fun publish(frame: StabilizationImageReader.AcquiredImage) {
         latest.getAndSet(frame)?.close()
+        // 先租一份给扫描，再通知预览消费者；否则预览可能在本回调返回前就把当前帧关掉。
+        val tap = scanTap.get()
+        val leased = if (tap != null) {
+            try {
+                frame.retain()
+            } catch (_: Throwable) {
+                null
+            }
+        } else {
+            null
+        }
         onFrameAvailable?.invoke()
+        if (tap != null && leased != null) {
+            try {
+                tap(leased)
+            } catch (_: Throwable) {
+                leased.close()
+            }
+        }
     }
 
     /** The caller owns the returned frame and must close it. */

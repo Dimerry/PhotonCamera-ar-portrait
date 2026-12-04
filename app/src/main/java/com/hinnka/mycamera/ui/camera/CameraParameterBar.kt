@@ -42,13 +42,14 @@ fun CameraParameterBar(
     selectedParameter: CameraParameter?,
     onParameterClick: (CameraParameter) -> Unit,
     onWhiteBalanceLongClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showManualParameters: Boolean = true
 ) {
     Row(
         modifier = modifier.fillMaxWidth().padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        cameraParameterItems(state).forEach { item ->
+        cameraParameterItems(state, showManualParameters).forEach { item ->
             ParameterItem(
                 item = item,
                 isSelected = selectedParameter == item.parameter,
@@ -69,7 +70,10 @@ internal data class CameraParameterItem(
 )
 
 @Composable
-internal fun cameraParameterItems(state: CameraState): List<CameraParameterItem> {
+internal fun cameraParameterItems(
+    state: CameraState,
+    showManualParameters: Boolean = true,
+): List<CameraParameterItem> {
     val showValues = state.captureMode == CaptureMode.VIDEO || state.isRawCaptureEnabled
     return listOfNotNull(
         CameraParameterItem(
@@ -110,7 +114,10 @@ internal fun cameraParameterItems(state: CameraState): List<CameraParameterItem>
             if (showValues) formatWhiteBalanceValue(state) else null,
             isEnabled = state.canAdjustWhiteBalance || state.actualAwbTemperature != null
         )
-    )
+    ).filter {
+        // 普通拍照模式只保留光圈；TV / EV / ISO / AF / AWB 仅在专业模式出现。
+        showManualParameters || it.parameter == CameraParameter.APERTURE
+    }
 }
 
 @Composable
