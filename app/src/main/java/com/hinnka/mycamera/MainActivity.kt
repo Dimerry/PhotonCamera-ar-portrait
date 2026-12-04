@@ -688,20 +688,9 @@ fun NavigationHost(
                             viewModel = cameraViewModel,
                             galleryViewModel = galleryViewModel,
                             onGalleryClick = {
-                                val pendingId = cameraViewModel.capturedThumbnail.value
-                                    ?.takeUnless { it.finalThumbnailLoaded }
-                                    ?.let { captured ->
-                                        captured.savedPhotoId ?: captured.photoId.takeIf {
-                                            it in GalleryManager.processingPhotos.value ||
-                                                it in galleryViewModel.processingPhotos.value
-                                        }
-                                    }
-                                if (pendingId != null) {
-                                    galleryViewModel.setCurrentPhotoById(pendingId)
-                                    navController.navigate(Routes.photoDetail(photoId = pendingId))
-                                } else {
-                                    navController.navigate(Routes.GALLERY)
-                                }
+                                context.startActivity(
+                                    Intent(context, com.dimerry.artrack.CloudAlbumActivity::class.java)
+                                )
                             },
                             onSettingsClick = {
                                 navController.navigate(Routes.SETTINGS)
@@ -755,24 +744,9 @@ fun NavigationHost(
                         viewModel = cameraViewModel,
                         galleryViewModel = galleryViewModel,
                         onGalleryClick = {
-                            val pendingId = cameraViewModel.capturedThumbnail.value
-                                ?.takeUnless { it.finalThumbnailLoaded }
-                                ?.let { captured ->
-                                    captured.savedPhotoId ?: captured.photoId.takeIf {
-                                        it in GalleryManager.processingPhotos.value ||
-                                            it in galleryViewModel.processingPhotos.value
-                                    }
-                                }
-                            val latestPhoto = galleryViewModel.latestPhoto.value
-                            if (pendingId != null) {
-                                galleryViewModel.setCurrentPhotoById(pendingId)
-                                navController.navigate(Routes.photoDetail(photoId = pendingId))
-                            } else if (latestPhoto != null && System.currentTimeMillis() - latestPhoto.dateAdded < 3 * 60 * 1000) {
-                                galleryViewModel.setCurrentPhotoById(latestPhoto.id)
-                                navController.navigate(Routes.photoDetail(photoId = latestPhoto.id))
-                            } else {
-                                navController.navigate(Routes.GALLERY)
-                            }
+                            context.startActivity(
+                                Intent(context, com.dimerry.artrack.CloudAlbumActivity::class.java)
+                            )
                         },
                         onSettingsClick = {
                             navController.navigate(Routes.SETTINGS)
