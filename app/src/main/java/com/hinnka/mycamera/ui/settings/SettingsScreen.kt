@@ -336,6 +336,8 @@ fun SettingsScreen(
     onFrameManagementClick: () -> Unit,
     onPhantomPipCropClick: () -> Unit,
     onPresetManagementClick: () -> Unit,
+    onTargetScanClick: () -> Unit,
+    onArSettingsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val preferencesRepository = rememberUserPreferencesRepository()
@@ -1114,7 +1116,9 @@ fun SettingsScreen(
                         onPremiumClick = {
                             context.findActivity()?.let { viewModel.purchase(it) }
                         },
-                        onPageSelected = { selectedPage = it }
+                        onPageSelected = { selectedPage = it },
+                        onTargetScanClick = onTargetScanClick,
+                        onArSettingsClick = onArSettingsClick
                     )
                 }
 
@@ -3318,7 +3322,9 @@ fun SettingsScreen(
 private fun SettingsCategoryOverview(
     showPremium: Boolean,
     onPremiumClick: () -> Unit,
-    onPageSelected: (SettingsPage) -> Unit
+    onPageSelected: (SettingsPage) -> Unit,
+    onTargetScanClick: () -> Unit,
+    onArSettingsClick: () -> Unit
 ) {
     if (showPremium) {
         PremiumCard(onClick = onPremiumClick)
@@ -3500,6 +3506,25 @@ private fun SettingsCategoryOverview(
                 stringResource(R.string.settings_community_group)
             ).joinToString(" · "),
             onClick = { onPageSelected(SettingsPage.HELP_ABOUT) }
+        )
+    }
+
+    Spacer(modifier = Modifier.height(24.dp))
+
+    // AR 相册：设置与目标扫描入口先接到旧版界面，下个版本再逐步换成 Photon 风格。
+    SettingsSection(title = stringResource(R.string.settings_ar_section_title)) {
+        NavigationSettingItem(
+            title = stringResource(R.string.settings_ar_target_scan),
+            description = stringResource(R.string.settings_ar_target_scan_description),
+            onClick = onTargetScanClick
+        )
+
+        SettingsCategoryDivider()
+
+        NavigationSettingItem(
+            title = stringResource(R.string.settings_ar_album_settings),
+            description = stringResource(R.string.settings_ar_album_settings_description),
+            onClick = onArSettingsClick
         )
     }
 }

@@ -14,8 +14,8 @@ android {
         applicationId = "com.hinnka.mycamera"
         minSdk = 30
         targetSdk = 36
-        versionCode = 175
-        versionName = "1.29.2.3"
+        versionCode = 176
+        versionName = "1.29.2.3-exp1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         
@@ -138,6 +138,8 @@ android {
 }
 
 dependencies {
+
+    implementation(project(":arportrait"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
