@@ -124,12 +124,18 @@ public class MainActivity extends ComponentActivity {
     private TextView statusText;
     private TextView metricText;
     private TextView zoomBadge;
-    private IconView flashBtn;
-    private IconView settingsBtn;
+    private ImageView flashBtn;
+    private ImageView settingsBtn;
     private IconView flipBtn;
     private IconView galleryBtn;
     private ShutterButton shutter;
     private LinearLayout zoomRow;
+    /** 扫描模式顶部内侧的焦距/变焦条（与拍照模式控制台里的是同一组档位） */
+    private HorizontalScrollView scanZoomScroll;
+    private LinearLayout scanZoomRow;
+    private final List<TextView> scanZoomChips = new ArrayList<>();
+    /** 扫描模式左下角的云端相册入口 */
+    private ImageView scanAlbumBtn;
     private LinearLayout toolRow;
     private View focusRing;
     private FrameLayout viewFrame;
@@ -672,15 +678,12 @@ public class MainActivity extends ComponentActivity {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(dpH(16), 0, dpH(10), 0);
+        head.setPadding(dpH(16), 0, dpH(16), 0);
         headBar.addView(head, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // 左边：闪光灯（点击横向展开档位）
-        flashBtn = new IconView(this, IconView.FLASH);
-        flashBtn.setSize(dpH(34));
-        flashBtn.setSolid(false);
-        flashBtn.setActiveColor(FLASH_YELLOW);
+        flashBtn = makeTopIcon(R.drawable.ar_ic_flash_off);
         flashBtn.setOnClickListener(v -> {
             if (scanMode) {
                 // 扫描模式没有拍照流，闪光灯只有"关 / 常亮"两态，直接切
@@ -689,8 +692,7 @@ public class MainActivity extends ComponentActivity {
             }
             showFlashPanel();
         });
-        head.addView(flashBtn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        head.addView(flashBtn, topIconLp());
 
         // 中间：扫描模式按钮（拍照模式不扫描，点它进全屏扫描；长按看性能指标）
         LinearLayout midSlot = new LinearLayout(this);
@@ -752,13 +754,10 @@ public class MainActivity extends ComponentActivity {
         head.addView(toolRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        settingsBtn = new IconView(this, IconView.GEAR);
-        settingsBtn.setSize(dpH(34));
-        settingsBtn.setSolid(false);
-        settingsBtn.setActiveColor(Color.WHITE);   // 固定白色图标
+        settingsBtn = makeTopIcon(R.drawable.ar_ic_settings);
         settingsBtn.setOnClickListener(v ->
                 startActivity(new Intent(this, SettingsActivity.class)));
-        toolRow.addView(settingsBtn, toolLp(0));
+        toolRow.addView(settingsBtn, topIconLp());
 
         // ===================== 取景框（4:3 成片 · 满屏无黑边） =====================
         // 成片走 4:3（相机 UseCase 已固定 4:3），预览框则铺满顶栏与控制台之间的全部空间，
@@ -872,6 +871,41 @@ public class MainActivity extends ComponentActivity {
         zLp.rightMargin = dpH(12);
         zLp.bottomMargin = dpH(12);
         previewBox.addView(zoomBadge, zLp);
+
+        // 扫描模式：焦距/变焦条放进取景器内部顶端，不再占取景器下方。
+        scanZoomScroll = new HorizontalScrollView(this);
+        scanZoomScroll.setHorizontalScrollBarEnabled(false);
+        scanZoomScroll.setClipToPadding(false);
+        scanZoomScroll.setFillViewport(true);
+        scanZoomScroll.setPadding(dpH(6), dpH(4), dpH(6), dpH(4));
+        scanZoomScroll.setBackground(UiKit.glass(this, 18f));
+        scanZoomRow = new LinearLayout(this);
+        scanZoomRow.setOrientation(LinearLayout.HORIZONTAL);
+        scanZoomRow.setGravity(Gravity.CENTER);
+        scanZoomScroll.addView(scanZoomRow, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout.LayoutParams szLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dpH(36));
+        szLp.gravity = Gravity.TOP;
+        szLp.leftMargin = dpH(12);
+        szLp.rightMargin = dpH(12);
+        szLp.topMargin = dpH(10);
+        previewBox.addView(scanZoomScroll, szLp);
+        scanZoomScroll.setVisibility(View.GONE);
+
+        // 扫描模式左下角：云端相册入口。
+        scanAlbumBtn = makeTopIcon(R.drawable.ar_ic_photo_library);
+        scanAlbumBtn.setOnClickListener(v -> openCloudAlbum());
+        scanAlbumBtn.setOnLongClickListener(v -> {
+            showLibrary();
+            return true;
+        });
+        FrameLayout.LayoutParams saLp = new FrameLayout.LayoutParams(dpH(44), dpH(44));
+        saLp.gravity = Gravity.START | Gravity.BOTTOM;
+        saLp.leftMargin = dpH(14);
+        saLp.bottomMargin = dpH(14);
+        previewBox.addView(scanAlbumBtn, saLp);
+        scanAlbumBtn.setVisibility(View.GONE);
 
         // 专业模式：取景框右侧竖排参数，贴着画面右边自上而下，字体统一顺时针转 90°
         proColumn = new LinearLayout(this);
@@ -1037,7 +1071,7 @@ public class MainActivity extends ComponentActivity {
 
         galleryBtn = new IconView(this, IconView.GALLERY);
         galleryBtn.setSize(dpH(44));
-        galleryBtn.setOnClickListener(v -> openCloudUpload());
+        galleryBtn.setOnClickListener(v -> openCloudAlbum());
         // 长按相册进入目标库管理
         galleryBtn.setOnLongClickListener(v -> {
             showLibrary();
@@ -1202,7 +1236,7 @@ public class MainActivity extends ComponentActivity {
         if (vw <= 0 || vh <= 0) return;
         // 预览不跟手机姿态转（见 syncCaptureRotation），所以盒子始终用竖屏比例，
         // 这样盒内看到的就是分析帧/预览的真实取景范围
-        // 扫描模式固定 3:4 竖屏框（不再全屏），差出来的部分留黑边
+        // 扫描模式沿用拍照模式的 4:3 取景框（竖屏为 3:4），差出来的部分留黑边
         float r = scanMode ? (3f / 4f) : captureRatio.widthOverHeight(false);
         float w = vw, h = w / r;
         if (h > vh) {
@@ -1244,6 +1278,40 @@ public class MainActivity extends ComponentActivity {
         }
         consoleUi.setPadding(0, 0, 0, insetBottom + dpH(10));
         if (focusArc != null) focusArc.post(this::positionFocusArc);
+    }
+
+    /** 顶栏物理按钮：半透明黑色圆底 + 白色 Material 图标，沿用 Photon Camera 的视觉。 */
+    private ImageView makeTopIcon(int resId) {
+        ImageView v = new ImageView(this);
+        v.setImageResource(resId);
+        v.setColorFilter(Color.WHITE);
+        v.setBackgroundResource(R.drawable.ar_bg_physical_button);
+        int pad = dpH(8);
+        v.setPadding(pad, pad, pad, pad);
+        v.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        v.setClickable(true);
+        v.setFocusable(true);
+        return v;
+    }
+
+    private LinearLayout.LayoutParams topIconLp() {
+        return new LinearLayout.LayoutParams(dpH(36), dpH(36));
+    }
+
+    /** 闪光灯图标跟随当前档位：扫描模式只有「关 / 常亮」两态。 */
+    private void updateFlashIcon() {
+        if (flashBtn == null) return;
+        int icon;
+        if (scanMode) {
+            icon = torchOn ? R.drawable.ar_ic_flashlight_on : R.drawable.ar_ic_flash_off;
+        } else if (flashMode == 3) {
+            icon = R.drawable.ar_ic_flashlight_on;
+        } else if (flashMode == 1) {
+            icon = R.drawable.ar_ic_flash_on;
+        } else {
+            icon = R.drawable.ar_ic_flash_off;
+        }
+        flashBtn.setImageResource(icon);
     }
 
     private LinearLayout.LayoutParams toolLp(int leftMargin) {
@@ -1558,12 +1626,10 @@ public class MainActivity extends ComponentActivity {
     }
 
     private void buildZoomChips() {
-        zoomRow.removeAllViews();
-        zoomChips.clear();
-
-        // 生成档位：优先按 35mm 等效焦距展示（像 16mm/24mm/50mm）；拿不到焦距则退回 ×。
         java.util.List<Float> ratios = new java.util.ArrayList<>();
         java.util.List<String> labels = new java.util.ArrayList<>();
+
+        // 生成档位：优先按 35mm 等效焦距展示（像 16mm/24mm/50mm）；拿不到焦距则退回 ×。
         if (baseFocalMm > 0.01f) {
             // 超广角（若设备支持缩到 1x 以下）
             if (minZoom < 0.95f) {
@@ -1597,6 +1663,17 @@ public class MainActivity extends ComponentActivity {
             }
         }
 
+        fillZoomRow(zoomRow, zoomChips, ratios, labels, true);
+        fillZoomRow(scanZoomRow, scanZoomChips, ratios, labels, false);
+        refreshChips();
+        refreshCollapsedBar();
+    }
+
+    private void fillZoomRow(LinearLayout row, List<TextView> chips,
+                             List<Float> ratios, List<String> labels, final boolean collapse) {
+        if (row == null) return;
+        row.removeAllViews();
+        chips.clear();
         for (int i = 0; i < ratios.size(); i++) {
             final float step = ratios.get(i);
             final String label = labels.get(i);
@@ -1620,13 +1697,11 @@ public class MainActivity extends ComponentActivity {
                 }
                 refreshChips();
                 showZoomBadge();
-                setExpanded(null);          // 选完自动收起
+                if (collapse) setExpanded(null);   // 拍照模式选完自动收起控制台
             });
-            zoomChips.add(chip);
-            zoomRow.addView(chip, lp);
+            chips.add(chip);
+            row.addView(chip, lp);
         }
-        refreshChips();
-        refreshCollapsedBar();
     }
 
     private String formatZoomLabel(float ratio) {
@@ -2088,7 +2163,13 @@ public class MainActivity extends ComponentActivity {
     }
 
     private void refreshChips() {
-        for (TextView chip : zoomChips) {
+        styleZoomChips(zoomChips);
+        styleZoomChips(scanZoomChips);
+    }
+
+    private void styleZoomChips(List<TextView> chips) {
+        if (chips == null) return;
+        for (TextView chip : chips) {
             boolean on = Math.abs(zoomRatio - parseChip(chip.getText().toString())) < 0.05f;
             chip.setTextColor(on ? Color.parseColor("#0A0B0D") : Color.parseColor("#CCFFFFFF"));
             GradientDrawable bg = new GradientDrawable();
@@ -2254,7 +2335,7 @@ public class MainActivity extends ComponentActivity {
 
     /**
      * 切换拍照 / 扫描模式：拍照模式只绑 预览+拍照(+动态照片录像)，不跑分析；
-     * 扫描模式全屏，只绑 预览+分析。少一路输出，相机管线也就浅一层。
+     * 扫描模式沿用拍照模式的 4:3 取景框，只绑 预览+分析。少一路输出，相机管线也就浅一层。
      */
     private void onModeChanged() {
         Trace.log("Mode", "scan=" + (scanMode ? 1 : 0));
@@ -2273,24 +2354,18 @@ public class MainActivity extends ComponentActivity {
         if (cameraProvider != null) bindUseCases();
     }
 
-    /** 扫描模式全屏：藏起控制台与快门，取景盒去圆角铺满 */
+    /** 扫描模式沿用拍照模式 4:3 取景框；只收起控制台与快门，保留取景器内的焦距条与云端相册。 */
     private void updateModeChrome() {
         int chrome = scanMode ? View.GONE : View.VISIBLE;
         if (consoleUi != null) consoleUi.setVisibility(chrome);
         if (shutter != null) shutter.setVisibility(chrome);
-        if (previewBox != null) {
-            GradientDrawable bg = new GradientDrawable();
-            bg.setShape(GradientDrawable.RECTANGLE);
-            bg.setCornerRadius(dpH(18));
-            bg.setColor(Color.BLACK);
-            previewBox.setBackground(bg);
-            previewBox.setClipToOutline(true);
+        if (scanZoomScroll != null) {
+            scanZoomScroll.setVisibility(scanMode ? View.VISIBLE : View.GONE);
         }
-        if (flashBtn != null) {
-            // 进扫描模式先关灯，出去再按照片档位恢复
-            flashBtn.setActiveColor(scanMode ? SCAN_TORCH_BLUE : FLASH_YELLOW);
-            flashBtn.setActive(scanMode ? torchOn : flashMode == 3);
+        if (scanAlbumBtn != null) {
+            scanAlbumBtn.setVisibility(scanMode ? View.VISIBLE : View.GONE);
         }
+        updateFlashIcon();
         if (overlayView != null) {
             // 扫描模式的可见性完全由「显示追踪框」三态决定；拍照模式一律不画
             overlayView.setBorderVisible(scanMode
@@ -2473,6 +2548,11 @@ public class MainActivity extends ComponentActivity {
             if (!used[i]) order[k++] = i;
         }
         return order;
+    }
+
+    /** 相册键：直接进云端相册；上传入口在云端相册页内。 */
+    private void openCloudAlbum() {
+        startActivity(new Intent(this, CloudAlbumActivity.class));
     }
 
     /** 相册键：打开系统相册多选，选中后直接上传到云端相册 */
@@ -2661,7 +2741,7 @@ public class MainActivity extends ComponentActivity {
         }
         frontCam = !frontCam;
         torchOn = false;
-        flashBtn.setActive(false);
+        updateFlashIcon();
         bindUseCases();
     }
 
@@ -4744,10 +4824,7 @@ public class MainActivity extends ComponentActivity {
         } catch (Throwable t) {
             Log.w(TAG, "torch failed", t);
         }
-        if (flashBtn != null) {
-            flashBtn.setActiveColor(on ? SCAN_TORCH_BLUE : FLASH_YELLOW);
-            flashBtn.setActive(on);
-        }
+        updateFlashIcon();
         Trace.log("Scan", "torch=" + (on ? 1 : 0));
     }
 
@@ -4779,7 +4856,7 @@ public class MainActivity extends ComponentActivity {
             } catch (Throwable ignore) {}
         }
         torchOn = steady;
-        if (flashBtn != null) flashBtn.setActive(steady);
+        updateFlashIcon();
     }
 
     private int toImageFlashMode() {
