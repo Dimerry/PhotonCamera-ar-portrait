@@ -2,50 +2,52 @@ package com.hinnka.mycamera.ui.camera
 
 import com.hinnka.mycamera.ui.prefs.preferenceValue
 import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.hinnka.mycamera.ui.theme.AccentColor
-import com.hinnka.mycamera.R
 import com.hinnka.mycamera.camera.CameraInfo
 import com.hinnka.mycamera.camera.LensType
 import com.hinnka.mycamera.camera.MeteringMode
+import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.viewmodel.CameraViewModel
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
-import com.hinnka.mycamera.ui.icons.AppIcons
 
 /**
  * 显示模式：变焦倍率 or 35mm等效焦距
+ *
+ * 横向/纵向焦距条都固定为 35mm 等效焦距（mm）显示，此枚举只保留给旧偏好数据。
  */
 enum class ZoomDisplayMode {
     ZOOM_RATIO,      // 显示 0.6x, 1x, 2x 等
@@ -62,6 +64,85 @@ enum class ZoomDisplayMode {
     }
 }
 
+private val ZoomBarHeight = 48.dp
+private val ZoomBarTrackHeight = 30.dp
+private val ZoomBarReadoutHeight = 18.dp
+private const val ZoomDragSensitivity = 0.0045f
+private const val ZoomBarHoldMs = 2000L
+
+private enum class LensKind {
+    ULTRA_WIDE,
+    STANDARD,
+    TELEPHOTO
+}
+
+private data class LensButton(
+    val camera: CameraInfo,
+    val kind: LensKind,
+    val zoomRatio: Float
+)
+
+private fun LensKind.lensType(): LensType = when (this) {
+    LensKind.ULTRA_WIDE -> LensType.BACK_ULTRA_WIDE
+    LensKind.STANDARD -> LensType.BACK_MAIN
+    LensKind.TELEPHOTO -> LensType.BACK_TELEPHOTO
+}
+
+private fun LensButton.isSelected(currentCamera: CameraInfo?): Boolean {
+    if (currentCamera == null) return false
+    return when (kind) {
+        LensKind.ULTRA_WIDE -> currentCamera.lensType == LensType.BACK_ULTRA_WIDE
+        LensKind.STANDARD ->
+            currentCamera.lensType == LensType.BACK_MAIN ||
+                currentCamera.lensType == LensType.FRONT
+        LensKind.TELEPHOTO -> currentCamera.lensType == LensType.BACK_TELEPHOTO
+    }
+}
+
+/**
+ * 以设备识别出的后置摄像头为准，按 广角 -> 标准 -> 长焦 的顺序各取一个镜头。
+ * 数量不足时只显示实际存在的镜头图标；前置摄像头只显示一个标准镜头图标。
+ */
+private fun buildLensButtons(
+    availableCameras: List<CameraInfo>,
+    currentCamera: CameraInfo?
+): List<LensButton> {
+    if (currentCamera?.lensType == LensType.FRONT) {
+        val frontCamera = availableCameras.firstOrNull { it.lensType == LensType.FRONT }
+        return listOfNotNull(
+            frontCamera?.let {
+                LensButton(
+                    camera = it,
+                    kind = LensKind.STANDARD,
+                    zoomRatio = it.displayIntrinsicZoomRatio.takeIf { ratio -> ratio > 0f } ?: 1f
+                )
+            }
+        )
+    }
+
+    return listOf(LensKind.ULTRA_WIDE, LensKind.STANDARD, LensKind.TELEPHOTO)
+        .mapNotNull { kind ->
+            val candidates = availableCameras.filter {
+                it.lensType == kind.lensType() &&
+                    it.displayIntrinsicZoomRatio > 0f
+            }
+            if (candidates.isEmpty()) {
+                null
+            } else {
+                val chosen = candidates.firstOrNull { it.cameraId == currentCamera?.cameraId }
+                    ?: candidates.firstOrNull { !it.isVirtualIszLens }
+                    ?: candidates.minByOrNull { it.displayIntrinsicZoomRatio }
+                chosen?.let {
+                    LensButton(
+                        camera = it,
+                        kind = kind,
+                        zoomRatio = it.displayIntrinsicZoomRatio
+                    )
+                }
+            }
+        }
+}
+
 @Composable
 fun ZoomControlBar(
     viewModel: CameraViewModel,
@@ -74,33 +155,48 @@ fun ZoomControlBar(
     onMeteringModeChange: (MeteringMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val displayMode by viewModel.zoomDisplayMode.collectAsState()
-
-    val currentCameraIdState by rememberUpdatedState(currentCameraId)
-
     val currentCamera = availableCameras.find { it.cameraId == currentCameraId }
     val isCameraReady = currentCamera != null
 
     // 获取当前相机信息
-    val mainCamera =
-        availableCameras.find { it.lensType == if (currentCamera?.lensType == LensType.FRONT) LensType.FRONT else LensType.BACK_MAIN }
+    val mainCamera = availableCameras.find {
+        it.lensType == if (currentCamera?.lensType == LensType.FRONT) {
+            LensType.FRONT
+        } else {
+            LensType.BACK_MAIN
+        }
+    }
 
     // 根据可用相机计算变焦档位
     val customFocalLengths by preferenceValue { it.customFocalLengths }
     val hiddenFocalLengths by preferenceValue { it.hiddenFocalLengths }
-    val lensZoomStops = viewModel.calculateLensZoomStops(availableCameras, currentCamera)
-    val zoomStops = viewModel.allZoomStops(lensZoomStops, mainCamera, currentCamera, customFocalLengths, hiddenFocalLengths)
-
-    val macroCameras = remember(availableCameras) {
-        availableCameras.filter { it.lensType == LensType.BACK_MACRO }
+    val lensZoomStops = remember(availableCameras, currentCamera) {
+        viewModel.calculateLensZoomStops(availableCameras, currentCamera)
+    }
+    val zoomStops = remember(lensZoomStops, mainCamera, currentCamera, customFocalLengths, hiddenFocalLengths) {
+        viewModel.allZoomStops(
+            lensZoomStops,
+            mainCamera,
+            currentCamera,
+            customFocalLengths,
+            hiddenFocalLengths
+        )
     }
 
     val cameraState by viewModel.state.collectAsState()
     val minZoom = remember(cameraState.availableCameras) {
-        cameraState.availableCameras.filter { it.lensType != LensType.FRONT }.minOfOrNull { it.minZoom * it.displayIntrinsicZoomRatio } ?: 1f
+        cameraState.availableCameras
+            .filter { it.lensType != LensType.FRONT }
+            .minOfOrNull { it.minZoom * it.displayIntrinsicZoomRatio } ?: 1f
     }
     val maxZoom = remember(cameraState.availableCameras) {
-        cameraState.availableCameras.filter { it.lensType != LensType.FRONT }.maxOfOrNull { it.maxZoom * it.displayIntrinsicZoomRatio } ?: 20f
+        cameraState.availableCameras
+            .filter { it.lensType != LensType.FRONT }
+            .maxOfOrNull { it.maxZoom * it.displayIntrinsicZoomRatio } ?: 20f
+    }
+
+    val lensButtons = remember(availableCameras, currentCamera) {
+        buildLensButtons(availableCameras, currentCamera)
     }
 
     var isContinuousZooming by remember { mutableStateOf(false) }
@@ -108,32 +204,26 @@ fun ZoomControlBar(
     // 使用内部状态暂存变焦值，避免 StateFlow 异步导致的“拉回”现象
     var internalZoomRatio by remember { mutableFloatStateOf(zoomRatio) }
     var isDragging by remember { mutableStateOf(false) }
-    
-    // 离开连续变焦后显示的临时档位逻辑
-    var customZoomStop by remember { mutableStateOf<Float?>(null) }
-    var replacedStopIndex by remember { mutableIntStateOf(-1) }
-    var originalStopRatio by remember { mutableFloatStateOf(0f) }
 
     fun closeContinuousZoomBar() {
         if (!isContinuousZooming) {
             return
         }
 
-        isContinuousZooming = false
-
         val settlement = settleContinuousZoomStop(
             zoomStops = zoomStops,
             zoomRatio = internalZoomRatio
         )
-        customZoomStop = settlement.customZoomStop
-        replacedStopIndex = settlement.replacedStopIndex
-        originalStopRatio = settlement.originalStopRatio
-        settlement.snapZoomStop?.let(onZoomChange)
+        isContinuousZooming = false
+        settlement.snapZoomStop?.let {
+            internalZoomRatio = it
+            onZoomChange(it)
+        }
     }
 
     // 当不处于拖拽状态且没有临时档位时，或者处于外部变焦（Pinch）过程中，同步外部变焦值
     LaunchedEffect(zoomRatio, isDragging, isContinuousZooming, viewModel.isZooming) {
-        if (viewModel.isZooming || (!isDragging && !isContinuousZooming && customZoomStop == null)) {
+        if (viewModel.isZooming || (!isDragging && !isContinuousZooming)) {
             internalZoomRatio = zoomRatio
         }
     }
@@ -142,23 +232,14 @@ fun ZoomControlBar(
     LaunchedEffect(viewModel.isZooming) {
         if (viewModel.isZooming) {
             isContinuousZooming = true
-            customZoomStop = null
-            replacedStopIndex = -1
         }
         lastInteractionTime = System.currentTimeMillis()
     }
 
-    LaunchedEffect(zoomStops, customZoomStop, replacedStopIndex) {
-        if (customZoomStop != null && replacedStopIndex !in zoomStops.indices) {
-            customZoomStop = null
-            replacedStopIndex = -1
-        }
-    }
-
-    // 自动恢复默认 UI 的定时器
+    // 滑动结束后保留变焦环一段时间，再回到镜头图标
     LaunchedEffect(isContinuousZooming, lastInteractionTime, isDragging, viewModel.isZooming) {
         if (isContinuousZooming && !isDragging && !viewModel.isZooming) {
-            delay(2000)
+            delay(ZoomBarHoldMs)
             if (isContinuousZooming && !isDragging && !viewModel.isZooming) {
                 closeContinuousZoomBar()
             }
@@ -168,103 +249,44 @@ fun ZoomControlBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp)
-            .height(CameraControlsLayoutDefaults.ZoomBarHeight)
-            .pointerInput(isCameraReady, minZoom, maxZoom, zoomStops) {
+            .height(ZoomBarHeight)
+            .pointerInput(isCameraReady, minZoom, maxZoom) {
                 if (!isCameraReady) return@pointerInput
-                var dragAccumulated = 0f
                 detectHorizontalDragGestures(
                     onDragStart = {
-                        dragAccumulated = 0f
                         isDragging = true
-                        customZoomStop = null
-                        replacedStopIndex = -1
+                        isContinuousZooming = true
+                        lastInteractionTime = System.currentTimeMillis()
                     },
                     onHorizontalDrag = { change, dragAmount ->
-                        if (!isContinuousZooming) {
-                            dragAccumulated += dragAmount
-                            if (abs(dragAccumulated) > 10.dp.toPx()) {
-                                isContinuousZooming = true
-                            }
-                        }
-
-                        if (isContinuousZooming) {
-                            change.consume()
-                            lastInteractionTime = System.currentTimeMillis()
-                            // 使用指数变焦公式计算新倍率
-                            val sensitivity = 0.002f
-                            val newZoom = (internalZoomRatio * exp(-dragAmount.toDouble() * sensitivity).toFloat()).coerceIn(minZoom, maxZoom)
-                            internalZoomRatio = newZoom
-                            
-                            onZoomChange(newZoom)
-                        }
+                        change.consume()
+                        lastInteractionTime = System.currentTimeMillis()
+                        // 使用指数变焦公式计算新倍率；灵敏度越高，滑动行程越短
+                        val newZoom = (
+                            internalZoomRatio *
+                                exp(-dragAmount.toDouble() * ZoomDragSensitivity)
+                            ).toFloat().coerceIn(minZoom, maxZoom)
+                        internalZoomRatio = newZoom
+                        onZoomChange(newZoom)
                     },
                     onDragEnd = {
-                        val shouldCloseContinuousZoomBar = isContinuousZooming && !viewModel.isZooming
                         isDragging = false
-                        dragAccumulated = 0f
                         lastInteractionTime = System.currentTimeMillis()
-                        if (shouldCloseContinuousZoomBar) {
-                            closeContinuousZoomBar()
-                        }
                     },
                     onDragCancel = {
-                        val shouldCloseContinuousZoomBar = isContinuousZooming && !viewModel.isZooming
                         isDragging = false
-                        dragAccumulated = 0f
                         lastInteractionTime = System.currentTimeMillis()
-                        if (shouldCloseContinuousZoomBar) {
-                            closeContinuousZoomBar()
-                        }
                     }
                 )
             },
         contentAlignment = Alignment.Center
     ) {
-        AnimatedVisibility(
-            visible = !isContinuousZooming,
-            enter = fadeIn() + expandHorizontally(),
-            exit = fadeOut() + shrinkHorizontally(),
-            modifier = Modifier.align(Alignment.CenterStart)
-        ) {
-            // Display Mode Toggle (Left)
-            IconButton(
-                onClick = {
-                    viewModel.saveZoomDisplayMode(displayMode.next())
-                },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = AppIcons.SwapHoriz,
-                    contentDescription = stringResource(R.string.toggle_display_mode),
-                    modifier = Modifier
-                        .size(32.dp)
-                        .padding(8.dp),
-                    tint = Color.White
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = !isContinuousZooming,
-            enter = fadeIn() + expandHorizontally(),
-            exit = fadeOut() + shrinkHorizontally(),
-            modifier = Modifier.align(Alignment.CenterEnd)
-        ) {
-            MeteringModeButton(
-                mode = cameraState.meteringMode,
-                onModeChange = onMeteringModeChange,
-                enabled = !cameraState.videoRecordingState.isRecording &&
-                    !cameraState.videoRecordingState.isProcessing
-            )
-        }
-
-        // Zoom Ruler (Center)
+        // 变焦环/镜头图标区域
         Box(
             modifier = Modifier
-                .fillMaxHeight()
-                .padding(horizontal = if (isContinuousZooming) 0.dp else 40.dp)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .height(ZoomBarTrackHeight)
+                .align(Alignment.TopCenter),
             contentAlignment = Alignment.Center
         ) {
             if (!isCameraReady) {
@@ -273,365 +295,440 @@ fun ZoomControlBar(
                     color = AccentColor,
                     strokeWidth = 2.dp
                 )
-            } else if (isContinuousZooming) {
-                ZoomContinuousRuler(
-                    zoomRatio = internalZoomRatio,
-                    minZoom = minZoom,
-                    maxZoom = maxZoom,
-                    mainCamera = mainCamera,
-                    displayMode = displayMode,
-                    modifier = Modifier.fillMaxSize()
-                )
             } else {
-                val effectiveStops = remember(zoomStops, customZoomStop, replacedStopIndex) {
-                    buildEffectiveZoomStops(
-                        zoomStops = zoomStops,
-                        customZoomStop = customZoomStop,
-                        replacedStopIndex = replacedStopIndex
-                    )
-                }
-                val stopItems = remember(effectiveStops, availableCameras, currentCamera) {
-                    buildZoomStopItems(
-                        stops = effectiveStops,
-                        availableCameras = availableCameras,
-                        currentCamera = currentCamera
-                    )
-                }
-                ZoomRuler(
-                    zoomRatio = internalZoomRatio,
-                    stopItems = stopItems,
-                    macroCameras = macroCameras,
-                    currentCameraId = currentCameraIdState,
-                    mainCamera = mainCamera,
-                    displayMode = displayMode,
-                    onZoomChange = { stop ->
-                        val targetStop = if (customZoomStop != null && stop == customZoomStop) originalStopRatio else stop
-                        onZoomStopClick(targetStop)
-                        customZoomStop = null
-                        replacedStopIndex = -1
+                AnimatedContent(
+                    targetState = isContinuousZooming,
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                    transitionSpec = {
+                        val enter = fadeIn(tween(120))
+                        val exit = fadeOut(tween(90))
+                        (enter togetherWith exit).using(null)
                     },
-                    onLensSwitch = onLensSwitch,
-                    modifier = Modifier.fillMaxHeight()
-                )
+                    label = "zoomBarContent"
+                ) { continuous ->
+                    if (continuous) {
+                        ZoomContinuousRuler(
+                            zoomRatio = internalZoomRatio,
+                            minZoom = minZoom,
+                            maxZoom = maxZoom,
+                            mainCamera = mainCamera,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        LensSelector(
+                            lensButtons = lensButtons,
+                            currentCamera = currentCamera,
+                            currentCameraId = currentCameraId,
+                            onLensSwitch = onLensSwitch,
+                            onZoomStopClick = onZoomStopClick,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
             }
+        }
+
+        // 当前焦距：固定在变焦环下方
+        if (isCameraReady) {
+            Text(
+                text = formatFocalLengthMm(internalZoomRatio, mainCamera),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .height(ZoomBarReadoutHeight),
+                style = TextStyle(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = AccentColor,
+                    textAlign = TextAlign.Center,
+                    shadow = ViewfinderTextShadow
+                ),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip
+            )
+        }
+
+        // 测光模式按钮：滑动变焦时让出空间
+        AnimatedVisibility(
+            visible = !isContinuousZooming,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(tween(90)),
+            modifier = Modifier.align(Alignment.TopEnd)
+        ) {
+            MeteringModeButton(
+                mode = cameraState.meteringMode,
+                onModeChange = onMeteringModeChange,
+                enabled = !cameraState.videoRecordingState.isRecording &&
+                    !cameraState.videoRecordingState.isProcessing
+            )
         }
     }
 }
 
-private fun buildEffectiveZoomStops(
-    zoomStops: List<Float>,
-    customZoomStop: Float?,
-    replacedStopIndex: Int
-): List<Float> {
-    if (customZoomStop == null || replacedStopIndex !in zoomStops.indices) {
-        return zoomStops
-    }
-
-    return zoomStops.toMutableList().apply {
-        this[replacedStopIndex] = customZoomStop
-    }
-}
-
-
-
-
 @Composable
-private fun ZoomRuler(
-    zoomRatio: Float,
-    stopItems: List<ZoomStopItem>,
-    macroCameras: List<CameraInfo>,
+private fun LensSelector(
+    lensButtons: List<LensButton>,
+    currentCamera: CameraInfo?,
     currentCameraId: String,
-    mainCamera: CameraInfo?,
-    displayMode: ZoomDisplayMode,
-    onZoomChange: (Float) -> Unit,
     onLensSwitch: (String) -> Unit,
+    onZoomStopClick: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeColor = AccentColor
-    val inactiveColor = Color.White
-
-    val stopsState by rememberUpdatedState(stopItems)
-
-    BoxWithConstraints(
+    Row(
         modifier = modifier,
-        contentAlignment = Alignment.Center
+        horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        val hasMacroSeparator = stopsState.isNotEmpty() && macroCameras.isNotEmpty()
-        val adaptiveMetrics = calculateZoomRulerAdaptiveMetrics(
-            availableSpace = maxWidth,
-            itemCount = stopsState.size + macroCameras.size,
-            separatorCount = if (hasMacroSeparator) 1 else 0
-        )
-
-        Row(
-            modifier = Modifier
-                .width(adaptiveMetrics.rulerLength)
-                .fillMaxHeight(),
-            horizontalArrangement = Arrangement.spacedBy(adaptiveMetrics.spacing, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val isCurrentMacro = macroCameras.any { it.cameraId == currentCameraId }
-            val selectedStopIndex = if (isCurrentMacro) -1 else stopsState.indices.minByOrNull {
-                val item = stopsState[it]
-                if (item.containsCamera(currentCameraId) && abs(item.zoomRatio - zoomRatio) <= 0.01f) {
-                    -1f
-                } else {
-                    abs(item.zoomRatio - zoomRatio)
-                }
-            }
-
-            stopsState.forEachIndexed { index, item ->
-                val stop = item.zoomRatio
-                val isSelected = index == selectedStopIndex && abs(stop - zoomRatio) <= 0.01f
-
-                // 显示文本
-                val text = when (displayMode) {
-                    ZoomDisplayMode.ZOOM_RATIO -> {
-                        formatZoomRatioLabel(stop)
-                    }
-
-                    ZoomDisplayMode.FOCAL_LENGTH -> {
-                        zoomRatioToFocalLength(stop, mainCamera)
-                    }
-                } + if (item.isCustomLensStop) "*" else ""
-
-                val style = TextStyle(
-                    fontSize = if (isSelected) adaptiveMetrics.selectedFontSize else adaptiveMetrics.normalFontSize,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isSelected) activeColor else inactiveColor,
-                    textAlign = TextAlign.Center,
-                    textDecoration = if (item.isLensStop) TextDecoration.Underline else TextDecoration.None,
-                    shadow = ViewfinderTextShadow
-                )
-
-                Box(
-                    modifier = Modifier
-                        .size(adaptiveMetrics.itemSize)
-                        .autoRotate()
-                        .pointerInput(item.cameraIds, stop, currentCameraId) {
-                            detectTapGestures {
-                                val cameraId = item.targetCameraId(currentCameraId)
-                                if (cameraId != null && cameraId != currentCameraId) {
-                                    onLensSwitch(cameraId)
-                                } else {
-                                    onZoomChange(stop)
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = text,
-                        style = style,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Clip
-                    )
-                    if (item.hasVariantBadge) {
-                        val badgeText = item.selectedVariantIndex(currentCameraId)
-                            ?.takeIf { isSelected }
-                            ?.toString()
-                            ?: item.variantCount.toString()
-                        ZoomStopVariantBadge(
-                            text = badgeText,
-                            isSelected = isSelected,
-                            activeColor = activeColor,
-                            inactiveColor = inactiveColor,
-                            itemSize = adaptiveMetrics.itemSize,
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(top = 1.dp, end = 1.dp)
-                        )
+        lensButtons.forEach { button ->
+            val selected = button.isSelected(currentCamera)
+            LensGlyphButton(
+                button = button,
+                selected = selected,
+                onClick = {
+                    if (button.camera.cameraId == currentCameraId) {
+                        onZoomStopClick(button.zoomRatio)
+                    } else {
+                        onLensSwitch(button.camera.cameraId)
                     }
                 }
-            }
-
-            if (macroCameras.isNotEmpty()) {
-                if (hasMacroSeparator) {
-                    Box(
-                        modifier = Modifier
-                            .width(1.dp)
-                            .height(adaptiveMetrics.separatorLength)
-                            .background(Color.White.copy(alpha = 0.2f))
-                    )
-                }
-
-                macroCameras.forEach { macroCam ->
-                    val isSelected = macroCam.cameraId == currentCameraId
-                    Box(
-                        modifier = Modifier
-                            .size(adaptiveMetrics.itemSize)
-                            .autoRotate()
-                            .pointerInput(macroCam.cameraId) {
-                                detectTapGestures { onLensSwitch(macroCam.cameraId) }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = AppIcons.FilterVintage,
-                            contentDescription = "Macro",
-                            tint = if (isSelected) activeColor else inactiveColor,
-                            modifier = Modifier.size(
-                                if (isSelected) adaptiveMetrics.selectedIconSize else adaptiveMetrics.normalIconSize
-                            )
-                        )
-                    }
-                }
-            }
+            )
         }
     }
 }
 
-/**
- * 连续变焦标尺
- */
 @Composable
-fun ZoomContinuousRuler(
+private fun LensGlyphButton(
+    button: LensButton,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val tint = if (selected) AccentColor else Color.White
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .pointerInput(button.camera.cameraId, selected) {
+                detectTapGestures { onClick() }
+            }
+            .semantics {
+                contentDescription = button.camera.getLensDisplayName()
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        LensGlyph(
+            kind = button.kind,
+            tint = tint,
+            modifier = Modifier.size(24.dp)
+        )
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 1.dp)
+                    .size(width = 10.dp, height = 2.dp)
+                    .background(tint, CircleShape)
+            )
+        }
+    }
+}
+
+@Composable
+private fun LensGlyph(
+    kind: LensKind,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val unit = size.minDimension / 24f
+        // 先画一层深色描边作为阴影，保证在明亮预览上也能看清线条
+        drawLensGlyph(
+            kind = kind,
+            color = Color.Black.copy(alpha = 0.45f),
+            strokeWidth = 2.5f * unit,
+            unit = unit
+        )
+        drawLensGlyph(
+            kind = kind,
+            color = tint,
+            strokeWidth = 1.5f * unit,
+            unit = unit
+        )
+    }
+}
+
+private fun DrawScope.drawLensGlyph(
+    kind: LensKind,
+    color: Color,
+    strokeWidth: Float,
+    unit: Float
+) {
+    val stroke = Stroke(
+        width = strokeWidth,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round
+    )
+
+    fun rect(left: Float, top: Float, width: Float, height: Float, radius: Float) {
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(left * unit, top * unit),
+            size = Size(width * unit, height * unit),
+            cornerRadius = CornerRadius(radius * unit, radius * unit),
+            style = stroke
+        )
+    }
+
+    fun line(x1: Float, y1: Float, x2: Float, y2: Float) {
+        drawLine(
+            color = color,
+            start = Offset(x1 * unit, y1 * unit),
+            end = Offset(x2 * unit, y2 * unit),
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round
+        )
+    }
+
+    fun circle(cx: Float, cy: Float, radius: Float) {
+        drawCircle(
+            color = color,
+            radius = radius * unit,
+            center = Offset(cx * unit, cy * unit),
+            style = stroke
+        )
+    }
+
+    fun arc(cx: Float, cy: Float, radius: Float, startAngle: Float, sweepAngle: Float) {
+        drawArc(
+            color = color,
+            startAngle = startAngle,
+            sweepAngle = sweepAngle,
+            useCenter = false,
+            topLeft = Offset((cx - radius) * unit, (cy - radius) * unit),
+            size = Size(radius * 2f * unit, radius * 2f * unit),
+            style = stroke
+        )
+    }
+
+    when (kind) {
+        LensKind.ULTRA_WIDE -> {
+            // 短而宽的镜筒 + 大前组，视场角最宽
+            rect(left = 2.0f, top = 6.2f, width = 10.6f, height = 11.6f, radius = 2.6f)
+            rect(left = 12.2f, top = 7.4f, width = 3.2f, height = 9.2f, radius = 1.6f)
+            circle(cx = 7.4f, cy = 12f, radius = 1.9f)
+            line(x1 = 10.2f, y1 = 9.2f, x2 = 10.2f, y2 = 14.8f)
+            line(x1 = 15.4f, y1 = 12f, x2 = 21.8f, y2 = 4.0f)
+            line(x1 = 15.4f, y1 = 12f, x2 = 21.8f, y2 = 20.0f)
+            arc(cx = 15.4f, cy = 12f, radius = 6.4f, startAngle = -52f, sweepAngle = 104f)
+        }
+        LensKind.STANDARD -> {
+            // 中等长度镜筒，标准视场
+            rect(left = 4.2f, top = 7.4f, width = 9.2f, height = 9.2f, radius = 2.2f)
+            rect(left = 13.0f, top = 8.2f, width = 3.0f, height = 7.6f, radius = 1.5f)
+            circle(cx = 8.6f, cy = 12f, radius = 1.9f)
+            line(x1 = 10.8f, y1 = 9.4f, x2 = 10.8f, y2 = 14.6f)
+            line(x1 = 16.0f, y1 = 12f, x2 = 21.8f, y2 = 7.4f)
+            line(x1 = 16.0f, y1 = 12f, x2 = 21.8f, y2 = 16.6f)
+            arc(cx = 16.0f, cy = 12f, radius = 5.8f, startAngle = -37f, sweepAngle = 74f)
+        }
+        LensKind.TELEPHOTO -> {
+            // 长而窄的镜筒 + 多组镜片，视场角最窄
+            rect(left = 1.6f, top = 9.2f, width = 12.8f, height = 5.6f, radius = 1.6f)
+            rect(left = 14.2f, top = 9.8f, width = 3.0f, height = 4.4f, radius = 1.4f)
+            line(x1 = 6.4f, y1 = 9.2f, x2 = 6.4f, y2 = 14.8f)
+            line(x1 = 10.2f, y1 = 9.2f, x2 = 10.2f, y2 = 14.8f)
+            line(x1 = 17.2f, y1 = 12f, x2 = 21.8f, y2 = 9.8f)
+            line(x1 = 17.2f, y1 = 12f, x2 = 21.8f, y2 = 14.2f)
+            arc(cx = 17.2f, cy = 12f, radius = 4.6f, startAngle = -22f, sweepAngle = 44f)
+        }
+    }
+}
+
+@Composable
+private fun ZoomContinuousRuler(
     zoomRatio: Float,
     minZoom: Float,
     maxZoom: Float,
     mainCamera: CameraInfo?,
-    displayMode: ZoomDisplayMode,
     modifier: Modifier = Modifier
 ) {
     val accentColor = AccentColor
     val textMeasurer = rememberTextMeasurer()
+    val safeZoom = zoomRatio.coerceAtLeast(0.01f)
 
-    Box(modifier = modifier) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp, vertical = 4.dp)) {
-            val width = size.width
-            val height = size.height
-            val accent = accentColor
-            
-            // 绘制刻度。在当前 Zoom 附近绘制。
-            // 我们在尺子上每隔一定的比例（比如 1.1倍）画一个大刻度。
-            val zoomStep = 1.1f
-            val visibleRatioRange = 1.5f // 屏幕宽度覆盖的变焦倍率范围 (约 1.5x)
-            
-            // 计算尺子上每像素对应的变焦倍率对数
-            // ln(zoomRatio) 映射到中心。
-            // ln(z) = ln(zoomRatio) + (x - center) * logRangePerPixel
-            val logRangePerPixel = ln(visibleRatioRange.toDouble()) / width
-            
-            fun zoomToX(z: Float): Float {
-                return (width / 2 + (ln(z.toDouble() / zoomRatio.toDouble()) / logRangePerPixel)).toFloat()
-            }
-            
-            fun xToZoom(x: Float): Float {
-                return (zoomRatio * exp((x - width / 2) * logRangePerPixel)).toFloat()
-            }
+    Canvas(
+        modifier = modifier.padding(horizontal = 8.dp)
+    ) {
+        val width = size.width
+        val height = size.height
+        if (width <= 0f || height <= 0f) return@Canvas
 
-            // 绘制主要刻度 (0.1, 0.5, 1, 2, 5, 10, etc.)
-            // 为了简单，我们绘制 1.0, 2.0, 3.0 等整数，以及 0.5 的倍数
-            val minVisibleZoom = xToZoom(0f)
-            val maxVisibleZoom = xToZoom(width)
-            
-            val majorSteps = listOf(0.5f, 1f, 2f, 3f, 4f, 5f, 6f, 7f, 8f, 9f, 10f, 12f, 15f, 20f, 30f, 50f)
-            majorSteps.forEach { stepValue ->
-                if (stepValue in minVisibleZoom..maxVisibleZoom) {
-                    val x = zoomToX(stepValue)
-                    val tickHeight = 12.dp.toPx()
-                    val tickWidth = 1.5.dp.toPx()
-                    
-                    drawRect(
-                        color = Color.White.copy(alpha = 0.8f),
-                        topLeft = Offset(x - tickWidth / 2f, height - tickHeight),
-                        size = Size(tickWidth, tickHeight)
-                    )
-                    
-                    val text = when (displayMode) {
-                        ZoomDisplayMode.ZOOM_RATIO -> formatZoomRatioLabel(stepValue)
-                        ZoomDisplayMode.FOCAL_LENGTH -> zoomRatioToFocalLength(stepValue, mainCamera)
-                    }
-                    
-                    val textLayoutResult = textMeasurer.measure(
-                        text = text,
-                        style = androidx.compose.ui.text.TextStyle(
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White,
-                            textAlign = TextAlign.Center,
-                            shadow = ViewfinderTextShadow
-                        )
-                    )
-                    
-                    drawText(
-                        textLayoutResult = textLayoutResult,
-                        topLeft = Offset(
-                            x - textLayoutResult.size.width / 2f,
-                            y = 0f
-                        )
-                    )
-                }
-            }
+        // 标尺基线放在轨道底部，当前焦距读数在其下方
+        val baseline = height - 5.dp.toPx()
+        val majorTickHeight = 9.dp.toPx()
+        val minorTickHeight = 4.5.dp.toPx()
+        val visibleRatioRange = 1.5f
+        val logRangePerPixel = ln(visibleRatioRange.toDouble()) / width
 
-            // 绘制细刻度 (0.1x 的倍数)
-            var minor = (Math.floor(minVisibleZoom * 10.0) / 10.0).toFloat()
-            while (minor <= maxVisibleZoom) {
-                if (minor >= minZoom && minor <= maxZoom) {
-                    val x = zoomToX(minor)
-                    if (x in 0f..width) {
-                        val isMajor = majorSteps.any { abs(it - minor) < 0.01f }
-                        if (!isMajor) {
-                            val tickHeight = 6.dp.toPx()
-                            val tickWidth = 1.dp.toPx()
-                            drawRect(
-                                color = Color.White.copy(alpha = 0.4f),
-                                topLeft = Offset(x - tickWidth / 2f, height - tickHeight),
-                                size = Size(tickWidth, tickHeight)
-                            )
-                        }
-                    }
-                }
-                minor += 0.1f
-            }
-            
-            // 绘制中心指示灯 (固定在中心)
-            val centerX = width / 2f
-            val indicatorWidth = 2.dp.toPx()
-            
-            // 绘制指示器背景发光
-            drawCircle(
-                color = accent.copy(alpha = 0.2f),
-                center = Offset(centerX, height - 6.dp.toPx()),
-                radius = 8.dp.toPx()
-            )
-            
-            drawRect(
-                color = accent,
-                topLeft = Offset(centerX - indicatorWidth / 2f, height - 15.dp.toPx()),
-                size = Size(indicatorWidth, 15.dp.toPx())
-            )
-
-            // 显示当前数值 (在尺子上方的浮窗感)
-            val currentText = when (displayMode) {
-                ZoomDisplayMode.ZOOM_RATIO -> formatZoomRatioLabel(zoomRatio)
-                ZoomDisplayMode.FOCAL_LENGTH -> zoomRatioToFocalLength(zoomRatio, mainCamera) + "mm"
-            }
-            val currentTextLayout = textMeasurer.measure(
-                text = currentText,
-                style = androidx.compose.ui.text.TextStyle(
-                    fontSize = 14.sp,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                    color = accent,
-                    shadow = ViewfinderTextShadow
-                )
-            )
-            drawText(
-                currentTextLayout,
-                topLeft = Offset(centerX - currentTextLayout.size.width / 2f, -18.dp.toPx())
-            )
+        fun zoomToX(z: Float): Float {
+            val safeZ = z.coerceAtLeast(0.0001f)
+            return (
+                width / 2f +
+                    ln(safeZ.toDouble() / safeZoom.toDouble()) / logRangePerPixel
+                ).toFloat()
         }
+
+        fun xToZoom(x: Float): Float {
+            return (
+                safeZoom.toDouble() *
+                    exp((x - width / 2f) * logRangePerPixel)
+                ).toFloat()
+        }
+
+        val minVisibleZoom = xToZoom(0f)
+        val maxVisibleZoom = xToZoom(width)
+
+        // 基线
+        drawLine(
+            color = Color.White.copy(alpha = 0.20f),
+            start = Offset(0f, baseline),
+            end = Offset(width, baseline),
+            strokeWidth = 1.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+
+        // 主刻度：使用常见 35mm 等效焦距，读数与刻度标签保持一致
+        val baseFocalLength = mainCamera?.focalLength35mmEquivalent
+            ?.takeIf { it > 0f }
+            ?: 23f
+        val standardFocalStops = listOf(
+            10f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 35f,
+            40f, 50f, 70f, 85f, 100f, 135f, 200f,
+            250f, 300f, 400f, 500f, 600f
+        )
+        val majorTicks = standardFocalStops.map { focal ->
+            focal to (focal / baseFocalLength)
+        }
+        val labelStyle = TextStyle(
+            fontSize = 8.sp,
+            fontWeight = FontWeight.Medium,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            shadow = ViewfinderTextShadow
+        )
+        var lastLabelRight = -2.dp.toPx()
+
+        majorTicks.forEach { (focal, step) ->
+            if (
+                step < minVisibleZoom ||
+                step > maxVisibleZoom ||
+                step < minZoom ||
+                step > maxZoom
+            ) {
+                return@forEach
+            }
+
+            val x = zoomToX(step)
+            if (x < 0f || x > width) return@forEach
+
+            drawLine(
+                color = Color.White.copy(alpha = 0.85f),
+                start = Offset(x, baseline),
+                end = Offset(x, baseline - majorTickHeight),
+                strokeWidth = 1.3.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+
+            val label = "${focal.roundToInt()}mm"
+            val layout = textMeasurer.measure(
+                text = label,
+                style = labelStyle,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip
+            )
+            val labelLeft = x - layout.size.width.toFloat() / 2f
+            val labelRight = labelLeft + layout.size.width.toFloat()
+            if (
+                labelLeft >= 0f &&
+                labelRight <= width &&
+                labelLeft > lastLabelRight + 2.dp.toPx()
+            ) {
+                drawText(
+                    textLayoutResult = layout,
+                    topLeft = Offset(
+                        x = labelLeft,
+                        y = (baseline - majorTickHeight - layout.size.height.toFloat() - 1.dp.toPx())
+                            .coerceAtLeast(0f)
+                    )
+                )
+                lastLabelRight = labelRight
+            }
+        }
+
+        // 细刻度：按可视焦距范围选择整齐的毫米间隔，和主刻度共享同一套毫米坐标
+        val visibleFocalMin = baseFocalLength * minVisibleZoom
+        val visibleFocalMax = baseFocalLength * maxVisibleZoom
+        val minorFocalStep = niceFocalStep((visibleFocalMax - visibleFocalMin) / 20f)
+        var focal = kotlin.math.floor(visibleFocalMin / minorFocalStep) * minorFocalStep
+        while (focal <= visibleFocalMax) {
+            val step = focal / baseFocalLength
+            if (
+                focal > 0f &&
+                step >= minZoom &&
+                step <= maxZoom &&
+                step >= minVisibleZoom &&
+                step <= maxVisibleZoom
+            ) {
+                val x = zoomToX(step)
+                if (x in 0f..width) {
+                    val isMajor = standardFocalStops.any {
+                        abs(it - focal) < minorFocalStep * 0.5f
+                    }
+                    if (!isMajor) {
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.40f),
+                            start = Offset(x, baseline),
+                            end = Offset(x, baseline - minorTickHeight),
+                            strokeWidth = 1.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+            }
+            focal += minorFocalStep
+        }
+
+        // 中心指示器
+        val centerX = width / 2f
+        drawCircle(
+            color = accentColor.copy(alpha = 0.22f),
+            radius = 6.dp.toPx(),
+            center = Offset(centerX, baseline)
+        )
+        drawLine(
+            color = accentColor,
+            start = Offset(centerX, baseline - majorTickHeight),
+            end = Offset(centerX, baseline + 1.dp.toPx()),
+            strokeWidth = 2.dp.toPx(),
+            cap = StrokeCap.Round
+        )
     }
 }
 
+private fun niceFocalStep(rawStep: Float): Float {
+    val steps = floatArrayOf(
+        0.5f, 1f, 2f, 5f, 10f, 20f, 25f, 50f, 100f, 200f, 500f, 1000f
+    )
+    return steps.firstOrNull { it >= rawStep } ?: steps.last()
+}
+
 /**
- * 变焦倍率转换为35mm等效焦距
+ * 变焦倍率转换为 35mm 等效焦距（mm）
  */
-private fun zoomRatioToFocalLength(zoomRatio: Float, mainCamera: CameraInfo?): String {
-    if (mainCamera == null || mainCamera.focalLength35mmEquivalent <= 0) {
-        // 默认主摄为23mm等效
-        return (23f * zoomRatio).toInt().toString()
-    }
-    return (mainCamera.focalLength35mmEquivalent * zoomRatio).roundToInt().toString()
+private fun formatFocalLengthMm(zoomRatio: Float, mainCamera: CameraInfo?): String {
+    val baseFocalLength = mainCamera?.focalLength35mmEquivalent
+        ?.takeIf { it > 0f }
+        ?: 23f
+    val focalLength = (baseFocalLength * zoomRatio.coerceAtLeast(0.01f)).roundToInt()
+    return "${focalLength}mm"
 }

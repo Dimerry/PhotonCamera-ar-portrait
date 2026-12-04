@@ -11,7 +11,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,7 +22,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.drawText
@@ -32,7 +30,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hinnka.mycamera.ui.theme.AccentColor
-import com.hinnka.mycamera.R
 import com.hinnka.mycamera.camera.CameraInfo
 import com.hinnka.mycamera.camera.LensType
 import com.hinnka.mycamera.camera.MeteringMode
@@ -57,8 +54,6 @@ fun ZoomControlBarVerticel(
     onMeteringModeChange: (MeteringMode) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val displayMode by viewModel.zoomDisplayMode.collectAsState()
-
     val currentCameraIdState by rememberUpdatedState(currentCameraId)
 
     val currentCamera = availableCameras.find { it.cameraId == currentCameraId }
@@ -206,30 +201,6 @@ fun ZoomControlBarVerticel(
             visible = !isContinuousZooming,
             enter = fadeIn() + expandVertically(),
             exit = fadeOut() + shrinkVertically(),
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
-            // Display Mode Toggle (Top)
-            IconButton(
-                onClick = {
-                    viewModel.saveZoomDisplayMode(displayMode.next())
-                },
-                modifier = Modifier.size(32.dp)
-            ) {
-                Icon(
-                    imageVector = AppIcons.SwapHoriz,
-                    contentDescription = stringResource(R.string.toggle_display_mode),
-                    modifier = Modifier.size(32.dp)
-                        .background(Color.Black.copy(alpha = 0.3f), CircleShape)
-                        .padding(8.dp),
-                    tint = Color.White
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = !isContinuousZooming,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             MeteringModeButton(
@@ -260,7 +231,6 @@ fun ZoomControlBarVerticel(
                     minZoom = minZoom,
                     maxZoom = maxZoom,
                     mainCamera = mainCamera,
-                    displayMode = displayMode,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -284,7 +254,6 @@ fun ZoomControlBarVerticel(
                     macroCameras = macroCameras,
                     currentCameraId = currentCameraIdState,
                     mainCamera = mainCamera,
-                    displayMode = displayMode,
                     onZoomChange = { stop ->
                         val targetStop = if (customZoomStop != null && stop == customZoomStop) originalStopRatio else stop
                         onZoomStopClick(targetStop)
@@ -323,7 +292,6 @@ private fun ZoomRulerVertical(
     macroCameras: List<CameraInfo>,
     currentCameraId: String,
     mainCamera: CameraInfo?,
-    displayMode: ZoomDisplayMode,
     onZoomChange: (Float) -> Unit,
     onLensSwitch: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -366,16 +334,8 @@ private fun ZoomRulerVertical(
                 val stop = item.zoomRatio
                 val isSelected = index == selectedStopIndex && abs(stop - zoomRatio) <= 0.01f
 
-                // 显示文本
-                val text = when (displayMode) {
-                    ZoomDisplayMode.ZOOM_RATIO -> {
-                        formatZoomRatioLabel(stop)
-                    }
-
-                    ZoomDisplayMode.FOCAL_LENGTH -> {
-                        zoomRatioToFocalLengthV(stop, mainCamera)
-                    }
-                } + if (item.isCustomLensStop) "*" else ""
+                // 显示文本：固定为 35mm 等效焦距
+                val text = zoomRatioToFocalLengthV(stop, mainCamera) + if (item.isCustomLensStop) "*" else ""
 
                 val style = TextStyle(
                     fontSize = if (isSelected) adaptiveMetrics.selectedFontSize else adaptiveMetrics.normalFontSize,
@@ -473,7 +433,6 @@ fun ZoomContinuousRulerVertical(
     minZoom: Float,
     maxZoom: Float,
     mainCamera: CameraInfo?,
-    displayMode: ZoomDisplayMode,
     modifier: Modifier = Modifier
 ) {
     val accentColor = AccentColor
@@ -517,10 +476,7 @@ fun ZoomContinuousRulerVertical(
                         size = Size(tickWidth, tickHeight)
                     )
 
-                    val text = when (displayMode) {
-                        ZoomDisplayMode.ZOOM_RATIO -> formatZoomRatioLabel(stepValue)
-                        ZoomDisplayMode.FOCAL_LENGTH -> zoomRatioToFocalLengthV(stepValue, mainCamera)
-                    }
+                    val text = zoomRatioToFocalLengthV(stepValue, mainCamera)
 
                     val textLayoutResult = textMeasurer.measure(
                         text = text,
@@ -585,10 +541,7 @@ fun ZoomContinuousRulerVertical(
             )
 
             // 当前数值浮窗
-            val currentText = when (displayMode) {
-                ZoomDisplayMode.ZOOM_RATIO -> formatZoomRatioLabel(zoomRatio)
-                ZoomDisplayMode.FOCAL_LENGTH -> zoomRatioToFocalLengthV(zoomRatio, mainCamera) + "mm"
-            }
+            val currentText = zoomRatioToFocalLengthV(zoomRatio, mainCamera) + "mm"
             val currentTextLayout = textMeasurer.measure(
                 text = currentText,
                 style = TextStyle(
