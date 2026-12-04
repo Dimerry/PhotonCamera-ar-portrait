@@ -119,22 +119,23 @@ class ScanModeController(
             val height = image.height
             val rowStride = plane.rowStride
             val pixelStride = plane.pixelStride
-            val step = if (maxOf(width, height) > 1280) 2 else 1
-            val outW = width / step
-            val outH = height / step
-            if (outW <= 0 || outH <= 0) return
-            val y = ByteArray(outW * outH)
-            val limit = buffer.limit()
-            if (step == 1 && pixelStride == 1 && rowStride == width && limit >= width * height) {
-                buffer.get(y, 0, width * height)
+            // 整行拷贝，缩放交给引擎线程；逐像素取样会拖慢相机回调。
+            val y = ByteArray(width * height)
+            if (pixelStride == 1 && rowStride == width) {
+                buffer.get(y, 0, minOf(buffer.limit(), y.size))
             } else {
-                for (row in 0 until outH) {
-                    val srcRow = row * step
-                    val base = srcRow * rowStride
-                    if (base >= limit) break
-                    for (col in 0 until outW) {
-                        val pos = base + col * step * pixelStride
-                        if (pos < limit) y[row * outW + col] = buffer.get(pos)
+                for (row in 0 until height) {
+                    val base = row * rowStride
+                    if (base >= buffer.limit()) break
+                    if (pixelStride == 1) {
+                        buffer.position(base)
+                        buffer.get(y, row * width, minOf(width, buffer.remaining()))
+                    } else {
+                        for (col in 0 until width) {
+                            val pos = base + col * pixelStride
+                            if (pos >= buffer.limit()) break
+                            y[row * width + col] = buffer.get(pos)
+                        }
                     }
                 }
             }
@@ -149,7 +150,7 @@ class ScanModeController(
                 (sensor - device + 360) % 360
             }
             val ts = if (frame.timestampNs > 0) frame.timestampNs / 1_000_000L else SystemClock.elapsedRealtime()
-            engine.offer(y, outW, outH, rotation, ts)
+            engine.offer(y, width, height, rotation, ts)
         } catch (t: Throwable) {
             Log.w(TAG, "scan frame copy failed", t)
         } finally {
