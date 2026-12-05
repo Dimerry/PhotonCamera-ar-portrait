@@ -2014,24 +2014,32 @@ fun CameraScreen(
                                     )
                                 }
                             }
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(CameraControlsLayoutDefaults.ModeSwitcherHeight),
-                                contentAlignment = Alignment.Center
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Surface(
-                                    onClick = { viewModel.setScanMode(false) },
-                                    shape = CircleShape,
-                                    color = Color.White.copy(alpha = 0.12f),
-                                    contentColor = Color.White
+                                // 与拍摄模式的模式切换栏一致：同样的 30dp 上间距 + 36dp 高度。
+                                // 少了这段间距，相册缩略图会比拍摄模式低整整 30dp。
+                                Spacer(Modifier.height(CameraControlsLayoutDefaults.ModeSwitcherSpacing))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(CameraControlsLayoutDefaults.ModeSwitcherHeight),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Text(
-                                        text = "退出扫描",
-                                        fontSize = 13.sp,
-                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp)
-                                    )
+                                    Surface(
+                                        onClick = { viewModel.setScanMode(false) },
+                                        shape = CircleShape,
+                                        color = Color.White.copy(alpha = 0.12f),
+                                        contentColor = Color.White
+                                    ) {
+                                        Text(
+                                            text = "退出扫描",
+                                            fontSize = 13.sp,
+                                            fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp)
+                                        )
+                                    }
                                 }
                             }
                             Box {}

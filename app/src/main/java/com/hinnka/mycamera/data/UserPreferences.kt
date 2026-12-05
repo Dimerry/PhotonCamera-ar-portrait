@@ -204,7 +204,7 @@ class UserPreferences internal constructor(
     var useHdrScreenMode by bool("use_hdr_screen_mode", true)
     var deleteExported by bool("delete_exported", true)
     var showAestheticScores by bool("show_aesthetic_scores", false)
-    var enableLogicalMultiCameraDiscovery by bool("enable_logical_multi_camera_discovery", false)  // 是否自动探测逻辑多摄物理镜头绑定
+    var enableLogicalMultiCameraDiscovery by bool("enable_logical_multi_camera_discovery", true)  // 是否自动探测逻辑多摄物理镜头绑定
 
     // ---------------------------------------------------------------------------------------
     // 以下字段涉及多个 key、旧版本 key、解析或写入归一化，用 stored(read, write) 声明读写逻辑。

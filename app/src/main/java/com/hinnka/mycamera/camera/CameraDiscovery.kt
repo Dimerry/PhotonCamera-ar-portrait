@@ -1120,6 +1120,9 @@ class CameraDiscovery(private val context: Context) {
             val samsungList = listOf(52, 54, 56, 58)
             idList.addAll(samsungList)
         }
+        // 部分 MIUI / 厂商机型把超广角、长焦挂在未公开的 ID 上，
+        // 相机列表里只给逻辑主摄。逐个探测，能打开就参与镜头分类。
+        idList.addAll(listOf(20, 21, 22, 23, 60, 61, 62, 63))
         return idList.map { it.toString() }
     }
 
