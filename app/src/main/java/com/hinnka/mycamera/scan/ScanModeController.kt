@@ -228,7 +228,7 @@ class ScanModeController(
             return
         }
         val nowMs = SystemClock.elapsedRealtime()
-        val ok = result.storeIdx >= 0 && result.status > 0 && result.poseValid && engine.isPoseValid()
+        val ok = result.storeIdx >= 0 && result.status > 0 && result.poseValid
         if (!ok) {
             // 偶发丢一帧不要把框和视频立刻收掉：保持 260ms，避免识别/视频在
             // “有→无→有”之间来回跳。超过 120ms 先停视频，只留框。
