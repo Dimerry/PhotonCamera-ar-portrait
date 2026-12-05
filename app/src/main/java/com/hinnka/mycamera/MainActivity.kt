@@ -793,11 +793,6 @@ fun NavigationHost(
                             navController.navigate(Routes.photoDetail(galleryViewModel.selectedTab, 0, photoId))
                         }
                         navController.navigate(Routes.PHOTO_EDIT)
-                    },
-                    onArAlbumClick = {
-                        context.startActivity(
-                            Intent(context, com.dimerry.artrack.CloudAlbumActivity::class.java)
-                        )
                     }
                 )
             }
@@ -881,18 +876,6 @@ fun NavigationHost(
                     viewModel = cameraViewModel,
                     onBack = {
                         navController.popBackStack()
-                    },
-                    onTargetScanClick = {
-                        // 扫描模式现在活在相机页里，设置里的入口直接回相机并打开扫描。
-                        cameraViewModel.setScanMode(true)
-                        if (!navController.popBackStack(Routes.CAMERA, false)) {
-                            navController.navigate(Routes.CAMERA)
-                        }
-                    },
-                    onArSettingsClick = {
-                        context.startActivity(
-                            Intent(context, com.dimerry.artrack.SettingsActivity::class.java)
-                        )
                     },
                     onFilterManagementClick = {
                         navController.navigate(Routes.filterManagement())

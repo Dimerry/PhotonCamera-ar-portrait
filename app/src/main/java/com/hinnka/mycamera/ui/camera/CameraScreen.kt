@@ -676,56 +676,31 @@ fun CameraScreen(
         lensSwitchTransition.switchLens(cameraId, targetZoom) { viewModel.switchToLens(cameraId) }
     }
 
+    /**
+     * 当前手动选择的镜头范围。镜头由三个焦距段图标显式选择；
+     * 缩放只在当前镜头内进行，不再按焦距自动切镜头。
+     */
+    fun currentLensZoomRange(): ClosedFloatingPointRange<Float>? {
+        val camera = state.getCurrentCameraInfo() ?: return null
+        val intrinsic = camera.displayIntrinsicZoomRatio.takeIf { it > 0f }
+            ?: camera.intrinsicZoomRatio.takeIf { it > 0f }
+            ?: 1f
+        val minZoom = camera.minZoom * intrinsic
+        val maxZoom = camera.maxZoom * intrinsic
+        return minZoom.coerceAtMost(maxZoom)..minZoom.coerceAtLeast(maxZoom)
+    }
+
     fun setZoomWithPreviewTransition(targetZoom: Float) {
         lensSwitchTransition.cancelPendingSwitch()
         cancelZoomStopAnimation()
-        if (viewModel.isVideoLensLocked()) {
-            viewModel.setZoomRatio(targetZoom)
-            return
-        }
-        if (viewModel.isCurrentLensCustomZoomRatioStop(targetZoom)) {
-            viewModel.setZoomRatio(targetZoom)
-            return
-        }
-        val currentCamera = state.getCurrentCameraInfo()
-        val currentCameraId = currentCamera?.cameraId ?: "0"
-        val camera = viewModel.findOptimalLens(
-            targetZoom,
-            state.availableCameras,
-            currentCameraId
-        )
-        if (camera != null && camera.cameraId != currentCamera?.cameraId) {
-            lensSwitchTransition.switchLens(camera.cameraId, targetZoom) {
-                viewModel.switchToLensAndSetZoomRatio(camera.cameraId, targetZoom)
-            }
-        } else {
-            viewModel.setZoomRatio(targetZoom)
-        }
+        val range = currentLensZoomRange() ?: return
+        viewModel.setZoomRatio(targetZoom.coerceIn(range.start, range.endInclusive))
     }
 
     fun animateZoomStopWithPreviewTransition(targetZoom: Float) {
         lensSwitchTransition.cancelPendingSwitch()
-        cancelZoomStopAnimation()
-        if (viewModel.isVideoLensLocked() ||
-            viewModel.isCurrentLensCustomZoomRatioStop(targetZoom)
-        ) {
-            animateCurrentLensToZoomStop(targetZoom)
-            return
-        }
-        val currentCamera = state.getCurrentCameraInfo()
-        val currentCameraId = currentCamera?.cameraId ?: "0"
-        val camera = viewModel.findOptimalLens(
-            targetZoom,
-            state.availableCameras,
-            currentCameraId
-        )
-        if (camera != null && camera.cameraId != currentCamera?.cameraId) {
-            lensSwitchTransition.switchLens(camera.cameraId, targetZoom) {
-                viewModel.switchToLensAndSetZoomRatio(camera.cameraId, targetZoom)
-            }
-        } else {
-            animateCurrentLensToZoomStop(targetZoom)
-        }
+        val range = currentLensZoomRange() ?: return
+        animateCurrentLensToZoomStop(targetZoom.coerceIn(range.start, range.endInclusive))
     }
 
     fun switchCameraWithPreviewTransition() {
@@ -1616,7 +1591,7 @@ fun CameraScreen(
                                 modifier = Modifier
                                     .padding(
                                         start = 8.dp,
-                                        top = viewfinderTopOverlayPadding + 42.dp
+                                        top = viewfinderTopOverlayPadding + 44.dp
                                     )
                                     .size(80.dp, 40.dp)
                                     .align(Alignment.TopStart)

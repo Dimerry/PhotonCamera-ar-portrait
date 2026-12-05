@@ -101,7 +101,6 @@ fun GalleryScreen(
     onBack: () -> Unit,
     onPhotoClick: (GalleryTab, Int) -> Unit,
     onNavigateToEdit: (String?) -> Unit = {},
-    onArAlbumClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val photos by viewModel.currentPhotos.collectAsState()
@@ -255,6 +254,18 @@ fun GalleryScreen(
 
 
 
+    if (selectedTab == GalleryTab.AR) {
+        CloudAlbumScreen(
+            onBack = {
+                scope.launch {
+                    viewModel.selectTab(GalleryTab.SYSTEM)
+                }
+            },
+            modifier = modifier
+        )
+        return
+    }
+
     Scaffold(
         topBar = {
             Column {
@@ -378,8 +389,7 @@ fun GalleryScreen(
                             scope.launch {
                                 viewModel.selectTab(tab)
                             }
-                        },
-                        onArAlbumClick = onArAlbumClick
+                        }
                     )
                 }
             }
@@ -791,11 +801,10 @@ fun GalleryScreen(
 @Composable
 private fun GalleryTabRow(
     selectedTab: GalleryTab,
-    onTabSelected: (GalleryTab) -> Unit,
-    onArAlbumClick: () -> Unit
+    onTabSelected: (GalleryTab) -> Unit
 ) {
     // 拍摄页相册：系统相册在左，AR 云相册在右。
-    // AR 云相册沿用旧版 CloudAlbumActivity，点这个 tab 直接打开云端相册。
+    // AR 云相册在 GalleryScreen 内直接展示，不再跳转 CloudAlbumActivity。
     val tabs = listOf(GalleryTab.SYSTEM, GalleryTab.AR)
     val selectedTabIndex = tabs.indexOf(selectedTab).takeIf { it >= 0 } ?: 0
     TabRow(
@@ -815,8 +824,8 @@ private fun GalleryTabRow(
             text = { Text(stringResource(R.string.gallery_system)) }
         )
         Tab(
-            selected = false,
-            onClick = onArAlbumClick,
+            selected = selectedTab == GalleryTab.AR,
+            onClick = { onTabSelected(GalleryTab.AR) },
             text = { Text(stringResource(R.string.gallery_ar_cloud)) }
         )
     }

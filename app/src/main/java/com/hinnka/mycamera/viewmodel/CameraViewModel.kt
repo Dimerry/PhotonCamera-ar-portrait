@@ -4857,63 +4857,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * 处理音量键变焦切换
-     * 逻辑：切换到下一个/上一个 ZoomStop
+     * 处理音量键变焦：只在当前镜头范围内步进，不自动切换镜头。
      */
     private fun handleVolumeZoom(isUp: Boolean) {
-        val currentState = state.value
-        val availableCameras = currentState.availableCameras
-        val currentCamera = currentState.getCurrentCameraInfo() ?: return
-
-        // 1. 获取主摄
-        val mainCamera = availableCameras.find {
-            it.lensType == if (currentCamera.lensType == LensType.FRONT) LensType.FRONT else LensType.BACK_MAIN
-        } ?: return
-
-        // 2. 计算变焦档位 (逻辑同步自 ZoomControlBar.kt)
-        val lensZoomStops = calculateLensZoomStops(availableCameras, currentCamera)
-        val zoomStops = allZoomStops(
-            lensZoomStops,
-            mainCamera,
-            currentCamera,
-            userPreferences.value.customFocalLengths,
-            userPreferences.value.hiddenFocalLengths
-        )
-
-        if (zoomStops.isEmpty()) return
-
-        // 3. 找到当前或者最近的档位索引
-        val currentZoomRatio = zoomRatioByMain
-        var currentIndex = zoomStops.indexOfFirst { abs(it - currentZoomRatio) < 0.05f }
-
-        if (currentIndex == -1) {
-            // 如果不在已知档位，找到最近的一个
-            currentIndex = zoomStops.indices.minByOrNull { abs(zoomStops[it] - currentZoomRatio) } ?: 0
-        }
-
-        // 4. 计算下一个索引
-        val nextIndex = if (isUp) {
-            (currentIndex + 1).coerceAtMost(zoomStops.lastIndex)
-        } else {
-            (currentIndex - 1).coerceAtLeast(0)
-        }
-
-        if (nextIndex != currentIndex) {
-            val targetZoom = zoomStops[nextIndex]
-
-            if (isCurrentLensCustomZoomRatioStop(targetZoom)) {
-                setZoomRatio(targetZoom)
-                return
-            }
-
-            // 5. 检查是否需要切换镜头 (逻辑同步自 ZoomControlBar.kt)
-            val optimalLens = findOptimalLens(targetZoom, availableCameras, currentCamera.cameraId)
-            if (optimalLens != null && optimalLens.cameraId != currentCamera.cameraId) {
-                switchToLensAndSetZoomRatio(optimalLens.cameraId, targetZoom)
-            } else {
-                setZoomRatio(targetZoom)
-            }
-        }
+        val currentCamera = state.value.getCurrentCameraInfo() ?: return
+        val intrinsic = currentCamera.displayIntrinsicZoomRatio.takeIf { it > 0f }
+            ?: currentCamera.intrinsicZoomRatio.takeIf { it > 0f }
+            ?: 1f
+        val minZoom = currentCamera.minZoom * intrinsic
+        val maxZoom = currentCamera.maxZoom * intrinsic
+        val step = 1.25f
+        val target = if (isUp) zoomRatioByMain * step else zoomRatioByMain / step
+        setZoomRatio(target.coerceIn(minZoom, maxZoom))
     }
 
     /**

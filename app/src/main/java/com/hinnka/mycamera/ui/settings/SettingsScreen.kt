@@ -81,6 +81,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalContext
+import android.content.SharedPreferences
+import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.dimerry.artrack.Backend
+import com.dimerry.artrack.CloudAlbumActivity
+import com.dimerry.artrack.CrashLog
+import com.dimerry.artrack.FamilyActivity
+import com.dimerry.artrack.TargetStore
+import com.dimerry.artrack.TargetSync
+import com.dimerry.artrack.Trace
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -336,8 +349,6 @@ fun SettingsScreen(
     onFrameManagementClick: () -> Unit,
     onPhantomPipCropClick: () -> Unit,
     onPresetManagementClick: () -> Unit,
-    onTargetScanClick: () -> Unit,
-    onArSettingsClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val preferencesRepository = rememberUserPreferencesRepository()
@@ -1116,9 +1127,7 @@ fun SettingsScreen(
                         onPremiumClick = {
                             context.findActivity()?.let { viewModel.purchase(it) }
                         },
-                        onPageSelected = { selectedPage = it },
-                        onTargetScanClick = onTargetScanClick,
-                        onArSettingsClick = onArSettingsClick
+                        onPageSelected = { selectedPage = it }
                     )
                 }
 
@@ -3318,18 +3327,351 @@ fun SettingsScreen(
     }
 }
 
+private const val AR_PREFS = "artrack"
+private const val AR_K_GYRO_PREDICT = "gyro_predict"
+private const val AR_K_PREDICT_SPAN = "predict_span_ms"
+private const val AR_K_BORDER_MODE = "border_mode"
+private const val AR_K_BORDER_VIDEO = "border_with_video"
+
+private fun arBorderMode(prefs: SharedPreferences): Int {
+    if (prefs.contains(AR_K_BORDER_MODE)) return prefs.getInt(AR_K_BORDER_MODE, 0)
+    return if (prefs.getBoolean(AR_K_BORDER_VIDEO, false)) 1 else 0
+}
+
+@Composable
+private fun ArAlbumSettingsSection() {
+    val context = LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val backend = remember(context) { Backend(context) }
+    val prefs = remember(context) {
+        context.getSharedPreferences(AR_PREFS, Context.MODE_PRIVATE)
+    }
+
+    var revision by remember { mutableIntStateOf(0) }
+    var showLogin by remember { mutableStateOf(false) }
+    var showLog by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
+
+    val loggedIn = remember(revision) { backend.loggedIn() }
+    val signedInUser = remember(revision) { backend.user() ?: "" }
+    val gyroPredict = remember(revision) {
+        prefs.getBoolean(AR_K_GYRO_PREDICT, true)
+    }
+    val predictSpan = remember(revision) {
+        prefs.getInt(AR_K_PREDICT_SPAN, 40)
+    }
+    val borderMode = remember(revision) { arBorderMode(prefs) }
+
+    val cloudAlbumAction: () -> Unit = {
+        if (!backend.loggedIn()) {
+            showLogin = true
+        } else {
+            context.startActivity(Intent(context, CloudAlbumActivity::class.java))
+        }
+    }
+    val familyAction: () -> Unit = {
+        if (!backend.loggedIn()) {
+            showLogin = true
+        } else {
+            context.startActivity(Intent(context, FamilyActivity::class.java))
+        }
+    }
+
+    SettingsSection(title = stringResource(R.string.settings_ar_section_title)) {
+        NavigationSettingItem(
+            title = stringResource(R.string.settings_ar_account),
+            description = if (loggedIn) {
+                stringResource(R.string.settings_ar_account_signed_in, signedInUser)
+            } else {
+                stringResource(R.string.settings_ar_account_signed_out)
+            },
+            onClick = { showLogin = true }
+        )
+
+        SettingsCategoryDivider()
+
+        NavigationSettingItem(
+            title = stringResource(R.string.settings_ar_cloud_album),
+            description = stringResource(R.string.settings_ar_cloud_album_description),
+            onClick = cloudAlbumAction
+        )
+
+        SettingsCategoryDivider()
+
+        NavigationSettingItem(
+            title = stringResource(R.string.settings_ar_family),
+            description = stringResource(R.string.settings_ar_family_description),
+            onClick = familyAction
+        )
+
+        SettingsCategoryDivider()
+
+        NavigationSettingItem(
+            title = stringResource(R.string.settings_ar_sync_targets),
+            description = if (syncing) {
+                stringResource(R.string.settings_ar_sync_running)
+            } else {
+                stringResource(R.string.settings_ar_sync_targets_description)
+            },
+            enabled = !syncing,
+            showProgress = syncing,
+            onClick = {
+                if (!backend.loggedIn()) {
+                    showLogin = true
+                } else if (!syncing) {
+                    syncing = true
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) {
+                            val store = TargetStore.get(context)
+                            val videoDir = TargetSync.albumDir(context)
+                            TargetSync.sync(
+                                context,
+                                backend,
+                                store,
+                                if (videoDir.exists()) videoDir else null,
+                                null
+                            )
+                        }
+                        syncing = false
+                        val message = when {
+                            result.total == 0 && result.failed > 0 ->
+                                context.getString(R.string.settings_ar_sync_failed)
+                            result.total == 0 ->
+                                context.getString(R.string.settings_ar_sync_empty)
+                            else -> result.summary()
+                        }
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                        revision++
+                    }
+                }
+            }
+        )
+
+        SettingsCategoryDivider()
+
+        SwitchSettingItem(
+            title = stringResource(R.string.settings_ar_gyro_predict),
+            description = stringResource(
+                if (gyroPredict) {
+                    R.string.settings_ar_gyro_predict_on
+                } else {
+                    R.string.settings_ar_gyro_predict_off
+                }
+            ),
+            checked = gyroPredict,
+            onCheckedChange = { enabled ->
+                prefs.edit().putBoolean(AR_K_GYRO_PREDICT, enabled).apply()
+                revision++
+            }
+        )
+
+        SettingsCategoryDivider()
+
+        NavigationSettingItem(
+            title = stringResource(R.string.settings_ar_predict_span),
+            description = stringResource(
+                R.string.settings_ar_predict_span_value,
+                predictSpan
+            ),
+            onClick = {
+                val next = if (predictSpan >= 100) 0 else predictSpan + 20
+                prefs.edit().putInt(AR_K_PREDICT_SPAN, next).apply()
+                revision++
+            }
+        )
+
+        SettingsCategoryDivider()
+
+        NavigationSettingItem(
+            title = stringResource(R.string.settings_ar_border_mode),
+            description = when (borderMode) {
+                1 -> stringResource(R.string.settings_ar_border_on)
+                2 -> stringResource(R.string.settings_ar_border_only)
+                else -> stringResource(R.string.settings_ar_border_off)
+            },
+            onClick = {
+                prefs.edit().putInt(AR_K_BORDER_MODE, (borderMode + 1) % 3).apply()
+                revision++
+            }
+        )
+
+        SettingsCategoryDivider()
+
+        NavigationSettingItem(
+            title = stringResource(R.string.settings_ar_error_log),
+            description = stringResource(R.string.settings_ar_error_log_description),
+            onClick = { showLog = true }
+        )
+    }
+
+    if (showLogin) {
+        var host by remember { mutableStateOf(backend.base() ?: "") }
+        var loginUser by remember { mutableStateOf(backend.user() ?: "") }
+        var password by remember { mutableStateOf("") }
+        var loggingIn by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { if (!loggingIn) showLogin = false },
+            title = { Text(stringResource(R.string.settings_ar_login_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.material3.OutlinedTextField(
+                        value = host,
+                        onValueChange = { host = it },
+                        label = { Text(stringResource(R.string.settings_ar_login_host)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = loginUser,
+                        onValueChange = { loginUser = it },
+                        label = { Text(stringResource(R.string.settings_ar_login_user)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    androidx.compose.material3.OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text(stringResource(R.string.settings_ar_login_password)) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !loggingIn,
+                    onClick = {
+                        if (host.isBlank() || loginUser.isBlank() || password.isBlank()) {
+                            Toast.makeText(
+                                context,
+                                R.string.settings_ar_login_missing,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            loggingIn = true
+                            scope.launch {
+                                val error = withContext(Dispatchers.IO) {
+                                    backend.login(
+                                        host.trim(),
+                                        loginUser.trim(),
+                                        password
+                                    )
+                                }
+                                loggingIn = false
+                                if (error != null) {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(
+                                            R.string.settings_ar_login_failed,
+                                            error
+                                        ),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                } else {
+                                    showLogin = false
+                                    revision++
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(
+                                            R.string.settings_ar_login_success,
+                                            backend.user() ?: ""
+                                        ),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
+                ) {
+                    Text(
+                        if (loggingIn) {
+                            stringResource(R.string.settings_ar_login_running)
+                        } else {
+                            stringResource(R.string.settings_ar_login_title)
+                        }
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !loggingIn, onClick = { showLogin = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+            containerColor = Color(0xFF2D2D2D),
+            titleContentColor = Color.White,
+            textContentColor = Color.White
+        )
+    }
+
+    if (showLog) {
+        val log = remember {
+            buildString {
+                append(CrashLog.read(context) ?: "")
+                append("\n")
+                append(Trace.read(context) ?: "")
+            }.trim()
+        }
+        AlertDialog(
+            onDismissRequest = { showLog = false },
+            title = { Text(stringResource(R.string.settings_ar_error_log)) },
+            text = {
+                if (log.isEmpty()) {
+                    Text(stringResource(R.string.settings_ar_no_log))
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            text = log,
+                            color = Color.White,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        CrashLog.clear(context)
+                        Trace.clear(context)
+                        showLog = false
+                    }
+                ) {
+                    Text(stringResource(R.string.settings_ar_clear_log))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+            containerColor = Color(0xFF2D2D2D),
+            titleContentColor = Color.White,
+            textContentColor = Color.White
+        )
+    }
+}
+
 @Composable
 private fun SettingsCategoryOverview(
     showPremium: Boolean,
     onPremiumClick: () -> Unit,
-    onPageSelected: (SettingsPage) -> Unit,
-    onTargetScanClick: () -> Unit,
-    onArSettingsClick: () -> Unit
+    onPageSelected: (SettingsPage) -> Unit
 ) {
     if (showPremium) {
         PremiumCard(onClick = onPremiumClick)
         Spacer(modifier = Modifier.height(24.dp))
     }
+
+    // AR 相册置顶：服务器、账号、云端相册、家庭、同步、追踪与错误日志全部平铺在这里
+    ArAlbumSettingsSection()
+
+    Spacer(modifier = Modifier.height(24.dp))
 
     SettingsSection(title = stringResource(R.string.settings_tab_camera)) {
         NavigationSettingItem(
@@ -3509,24 +3851,6 @@ private fun SettingsCategoryOverview(
         )
     }
 
-    Spacer(modifier = Modifier.height(24.dp))
-
-    // AR 相册：设置与目标扫描入口先接到旧版界面，下个版本再逐步换成 Photon 风格。
-    SettingsSection(title = stringResource(R.string.settings_ar_section_title)) {
-        NavigationSettingItem(
-            title = stringResource(R.string.settings_ar_target_scan),
-            description = stringResource(R.string.settings_ar_target_scan_description),
-            onClick = onTargetScanClick
-        )
-
-        SettingsCategoryDivider()
-
-        NavigationSettingItem(
-            title = stringResource(R.string.settings_ar_album_settings),
-            description = stringResource(R.string.settings_ar_album_settings_description),
-            onClick = onArSettingsClick
-        )
-    }
 }
 
 @Composable
