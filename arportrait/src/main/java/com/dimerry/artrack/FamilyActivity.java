@@ -73,6 +73,7 @@ public class FamilyActivity extends ComponentActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         ModeKit.applyBars(this);
+        ModeKit.hideStatusBar(this);
         backend = new Backend(this);
         int w = getResources().getDisplayMetrics().widthPixels;
         cell = (w - dp(16) - dp(COLS * 3)) / COLS;

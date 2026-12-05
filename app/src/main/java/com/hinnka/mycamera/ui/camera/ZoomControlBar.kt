@@ -62,7 +62,7 @@ enum class ZoomDisplayMode {
 private val ZoomBarHeight = 50.dp
 private val ZoomBarTrackHeight = 32.dp
 private val ZoomBarReadoutHeight = 18.dp
-private val LensSelectorWidth = 90.dp
+private val LensSelectorWidth = 120.dp
 private const val ZoomDragSensitivity = 0.0045f
 private const val ZoomRingVisibleRatioRange = 2.6f
 
@@ -158,7 +158,9 @@ fun ZoomControlBar(
         ?: currentCamera?.intrinsicZoomRatio?.takeIf { it > 0f }
         ?: 1f
     val minZoom = remember(currentCamera) {
-        currentCamera?.let { it.minZoom * cameraIntrinsic } ?: 1f
+        // 每颗镜头的起点固定在自己的 1x（16/24/69mm），不再把硬件允许的
+        // 0.x 额外数码缩小算进来，否则中心指示器会跑到标称焦距的左侧。
+        currentCamera?.let { maxOf(it.minZoom, 1f) * cameraIntrinsic } ?: 1f
     }
     val physicalMaxZoom = remember(currentCamera) {
         currentCamera?.let { it.maxZoom * cameraIntrinsic } ?: 1f
@@ -223,9 +225,13 @@ fun ZoomControlBar(
     }
 
     // 外部变焦同步；拖拽期间以内部值为准
-    LaunchedEffect(zoomRatio, isDragging) {
+    LaunchedEffect(zoomRatio, isDragging, minZoom, maxZoom) {
         if (!isDragging) {
-            internalZoomRatio = zoomRatio.coerceIn(minZoom, maxZoom)
+            val clamped = zoomRatio.coerceIn(minZoom, maxZoom)
+            internalZoomRatio = clamped
+            // 镜头起点/终点变了（例如切镜头后新镜头最小焦距更高）时，
+            // 把硬件变焦也拉回范围内，避免读数已经夹住、画面却还停在范围外。
+            if (abs(clamped - zoomRatio) > 0.001f) onZoomChange(clamped)
         }
     }
 
@@ -357,7 +363,7 @@ private fun LensSelector(
 ) {
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
         choices.forEach { choice ->
