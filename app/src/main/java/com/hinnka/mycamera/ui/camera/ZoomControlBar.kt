@@ -64,7 +64,7 @@ private val ZoomBarTrackHeight = 32.dp
 private val ZoomBarReadoutHeight = 18.dp
 private val LensSelectorWidth = 90.dp
 private const val ZoomDragSensitivity = 0.0045f
-private const val ZoomRingVisibleRatioRange = 4.2f
+private const val ZoomRingVisibleRatioRange = 3.2f
 
 private enum class LensKind {
     ULTRA_WIDE,
@@ -596,16 +596,23 @@ private fun ZoomContinuousRuler(
             addAll(standardFocals)
             if (standardFocals.none { abs(it - focalMin) < 0.5f }) add(focalMin)
             if (standardFocals.none { abs(it - focalMax) < 0.5f }) add(focalMax)
-            // 常用重点焦段（在范围内时强制标记）
+            // 常用重点焦段（在范围内时强制标记；24mm 是广角/标准交界常用焦段）
             listOf(24f, 28f, 35f, 50f).forEach { key ->
-                if (key >= focalMin - 0.5f && key <= focalMax + 0.5f && none { abs(it - key) < 0.5f }) add(key)
+                if (key >= focalMin - 0.8f && key <= focalMax + 0.8f && none { abs(it - key) < 0.5f }) add(key)
             }
+            // 广角端常见边界 24mm：若焦段终点接近 24mm，确保标出
+            if (focalMax in 22f..26f && none { abs(it - 24f) < 0.6f }) add(24f)
         }.distinct().sorted()
 
         var lastLabelRight = -2.dp.toPx()
 
         majorFocals.forEach { focal ->
-            val z = zoomForFocal(focal, cameraIntrinsic, cameraFocalBase)
+            val zRaw = zoomForFocal(focal, cameraIntrinsic, cameraFocalBase)
+            val z = when {
+                zRaw < safeMin && focal >= focalMin - 1.0f -> safeMin
+                zRaw > safeMax && focal <= focalMax + 1.0f -> safeMax
+                else -> zRaw
+            }
             if (z < safeMin - 0.001f || z > safeMax + 0.001f) return@forEach
             if (z < minVisibleZoom || z > maxVisibleZoom) return@forEach
             val x = zoomToX(z)
