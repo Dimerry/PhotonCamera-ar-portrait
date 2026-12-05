@@ -686,11 +686,12 @@ public class Backend {
         public String stateText;
 
         public String label() {
-            String n = name == null || name.trim().isEmpty() ? host : name;
-            if (model != null && !model.trim().isEmpty() && !n.contains(model)) {
-                n = n + " · " + model;
-            }
-            if (stateText != null && !stateText.trim().isEmpty()) n = n + " · " + stateText;
+            String n = cleanName(name);
+            if (n.isEmpty()) n = cleanName(host);
+            String m = cleanName(model);
+            if (!m.isEmpty() && !n.contains(m)) n = n + " · " + m;
+            String st = cleanName(stateText);
+            if (!st.isEmpty()) n = n + " · " + st;
             return n;
         }
     }

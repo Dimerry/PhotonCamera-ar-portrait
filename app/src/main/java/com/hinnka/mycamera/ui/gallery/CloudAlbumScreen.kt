@@ -920,8 +920,8 @@ internal fun CloudPrintPreviewDialog(
                                     if (activeIndex in transforms.indices) {
                                         val t = transforms[activeIndex].copy()
                                         t.scale = (t.scale * zoom).coerceIn(0.5f, 2.5f)
-                                        t.x = (t.x + dx).coerceIn(-1f, 1f)
-                                        t.y = (t.y + dy).coerceIn(-1f, 1f)
+                                        t.x = (t.x - dx).coerceIn(-1f, 1f)
+                                        t.y = (t.y - dy).coerceIn(-1f, 1f)
                                         transforms = transforms.toMutableList().also { it[activeIndex] = t }
                                     }
                                 }
@@ -1004,9 +1004,9 @@ internal fun CloudPrintPreviewDialog(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = when (idSize) {
-                            "2" -> "模板：2寸 8张（4×2）；最多选 8 张照片"
-                            "mixed" -> "模板：2寸 3张 + 1寸 8张；最多选 3 张照片"
-                            else -> "模板：1寸 12张（3×4）；最多选 12 张照片"
+                            "2" -> "模板：2寸 8张（4×2），最多选 8 张；选中照片平均分配位置"
+                            "mixed" -> "模板：2寸 3张 + 1寸 8张，最多选 3 张；选中照片平均分配位置"
+                            else -> "模板：1寸 12张（3×4），最多选 12 张；选中照片平均分配位置"
                         },
                         color = Color.White.copy(alpha = 0.55f),
                         fontSize = 12.sp
@@ -1082,7 +1082,7 @@ internal fun CloudPrintPreviewDialog(
                             }
                         }
                     }
-                    if (marginMm < 0 && c.borderless.none { it.equals(paper, ignoreCase = true) }) {
+                    if (marginMm <= 0 && c.borderless.none { it.equals(paper, ignoreCase = true) }) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             "这台打印机不支持该纸张的无边距，实际打印会保留边距；可改选 3mm 边距。",
@@ -1483,8 +1483,8 @@ private fun PrintSlotPhoto(
                     val cover = if (fill) 1f + maxOf(abs(offsetX), abs(offsetY)) else 1f
                     scaleX = s * cover
                     scaleY = s * cover
-                    translationX = offsetX.coerceIn(-1f, 1f) * size.width * 0.5f
-                    translationY = offsetY.coerceIn(-1f, 1f) * size.height * 0.5f
+                    translationX = -offsetX.coerceIn(-1f, 1f) * size.width * 0.5f
+                    translationY = -offsetY.coerceIn(-1f, 1f) * size.height * 0.5f
                 }
         )
         attempted -> Box(
