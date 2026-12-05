@@ -1,12 +1,14 @@
 package com.hinnka.mycamera.ui.gallery
 
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -30,6 +32,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -41,6 +44,7 @@ import com.dimerry.artrack.ImageKit
 import com.hinnka.mycamera.R
 import com.hinnka.mycamera.ui.theme.AccentColor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -156,9 +160,11 @@ internal fun CloudPhotoDetailScreen(
     initialIndex: Int,
     backend: Backend,
     albumDir: File,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onDeleted: () -> Unit = {}
 ) {
     BackHandler(onBack = onDismiss)
+    val scope = rememberCoroutineScope()
     val pagerState = rememberPagerState(
         initialPage = initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)),
         pageCount = { items.size }
@@ -228,6 +234,93 @@ internal fun CloudPhotoDetailScreen(
                 modifier = Modifier.weight(1f)
             )
         }
+
+        // bottom actions
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val item = items.getOrNull(pagerState.currentPage)
+            CloudDetailAction(
+                icon = Icons.Default.Check, // placeholder not used; use text buttons below
+                label = stringResource(R.string.delete),
+                onClick = {
+                    val target = item ?: return@CloudDetailAction
+                    scope.launch {
+                        val err = withContext(Dispatchers.IO) {
+                            try { backend.deleteItem(target.id) } catch (t: Throwable) { t.message ?: "error" }
+                        }
+                        if (err != null) {
+                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(context, R.string.delete, Toast.LENGTH_SHORT).show()
+                            onDeleted()
+                            onDismiss()
+                        }
+                    }
+                }
+            )
+            CloudDetailAction(
+                icon = Icons.Default.Check,
+                label = "打印",
+                onClick = {
+                    val target = item ?: return@CloudDetailAction
+                    scope.launch {
+                        val err = withContext(Dispatchers.IO) {
+                            try { backend.requestPrint(target.id, "") } catch (t: Throwable) { t.message ?: "error" }
+                        }
+                        if (err != null) {
+                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(context, "已提交打印申请", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            )
+            CloudDetailAction(
+                icon = Icons.Default.Check,
+                label = "保存",
+                onClick = {
+                    val target = item ?: return@CloudDetailAction
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            try {
+                                val src = ensureCloudImageFile(backend, albumDir, target) ?: return@withContext false
+                                val pictures = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES)
+                                val outDir = File(pictures, "PhotonCamera")
+                                outDir.mkdirs()
+                                val out = File(outDir, (target.displayName().ifBlank { target.id }) + ".jpg")
+                                src.copyTo(out, overwrite = true)
+                                true
+                            } catch (_: Throwable) { false }
+                        }
+                        Toast.makeText(context, if (ok) "已保存到相册" else "保存失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun CloudDetailAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    ) {
+        Text(text = label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 

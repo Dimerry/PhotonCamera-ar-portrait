@@ -52,10 +52,10 @@ public final class ModeKit {
 
     public static boolean dark(Context c) {
         String m = themeMode(c);
-        if ("dark".equals(m)) return true;
         if ("light".equals(m)) return false;
-        int mode = c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
-        return mode == Configuration.UI_MODE_NIGHT_YES;
+        if ("dark".equals(m)) return true;
+        // 默认跟随 Photon 设置的深色风格，避免出现白底与外层设置不一致
+        return true;
     }
 
     public static int bg(Context c) {
