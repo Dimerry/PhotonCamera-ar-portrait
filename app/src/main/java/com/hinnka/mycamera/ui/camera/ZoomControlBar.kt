@@ -637,17 +637,17 @@ private fun ZoomContinuousRuler(
             focal += minorFocalStep
         }
 
-        // 当前焦距指示器：随缩放沿焦距环移动
+        // 当前焦距指示器：沿用原设计的竖直强调线，只是随所选镜头的焦距段移动
         val centerX = zoomToX(safeZoom)
         drawCircle(
-            color = accentColor.copy(alpha = 0.2f),
-            center = Offset(centerX, height - 6.dp.toPx()),
-            radius = 8.dp.toPx()
+            color = accentColor.copy(alpha = 0.18f),
+            center = Offset(centerX, height / 2f),
+            radius = 9.dp.toPx()
         )
         drawRect(
             color = accentColor,
-            topLeft = Offset(centerX - 1.dp.toPx(), height - 15.dp.toPx()),
-            size = Size(2.dp.toPx(), 15.dp.toPx())
+            topLeft = Offset(centerX - 0.75.dp.toPx(), 0f),
+            size = Size(1.5.dp.toPx(), height)
         )
     }
 }
