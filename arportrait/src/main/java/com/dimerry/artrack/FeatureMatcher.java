@@ -88,6 +88,8 @@ public class FeatureMatcher {
         public int total = 0;
         /** true 表示本帧走的是光流跟踪（未做 ORB 检测与匹配） */
         public boolean tracked = false;
+        /** true 表示本帧只有纸边/四角跟踪，身份沿用上次识别结果 */
+        public boolean paperTracked = false;
         /** 输出坐标系的尺寸（高分辨率帧优先） */
         public int frameW = 0;
         public int frameH = 0;
@@ -173,6 +175,12 @@ public class FeatureMatcher {
     private Point[] trackObjPts;
     private int trackFrames = 0;
     private int trackMiss = 0;
+    /** 与身份无关的纸面四角跟踪：识别偶尔掉线时继续贴视频。 */
+    private final PaperQuadTracker paper = new PaperQuadTracker();
+    private int paperStoreIdx = -1;
+    private float paperAspect = 0f;
+    private long paperLastRecognizeMs = 0L;
+    private boolean paperRecognizeDue = false;
     /** 连续低相关帧数，用于自适应重播种 */
     private int lowScoreStreak = 0;
     private boolean resetTrackFlag = false;
@@ -481,7 +489,7 @@ public class FeatureMatcher {
 
     /** 引擎据此决定要不要建低清匹配帧（校验帧 or 上一帧跟丢要抢救） */
     public synchronized boolean wantsLowRes() {
-        return lowResWanted || willVerify();
+        return lowResWanted || willVerify() || paperRecognizeDue;
     }
 
     /**
@@ -602,6 +610,7 @@ public class FeatureMatcher {
                                 // 差太多：多半已经跟丢，直接换成校验位姿并重新播种
                                 Diag.d(TAG, "verify adopt d=" + (int) d);
                                 seedTrack(t, vr, frameGray, frameHi);
+                                seedPaper(display, vr.corners, t.storeIdx, t.w / (float) Math.max(1, t.h));
                                 sr.result = vr;
                                 setHit(sr, t);
                                 notePose(vr.corners, sr.frameW, sr.frameH);
@@ -632,6 +641,7 @@ public class FeatureMatcher {
                     sr.result = tr;
                     setHit(sr, t);
                     sr.tracked = true;
+                    seedPaper(display, tr.corners, t.storeIdx, t.w / (float) Math.max(1, t.h));
                     noteHit(trackIdx);
                     sweepScanned = 0;
                     sr.stats.trackMs = ms(t0);
@@ -651,6 +661,7 @@ public class FeatureMatcher {
                 if (vr != null) {
                     Diag.d(TAG, "track lost -> orb recover");
                     seedTrack(t, vr, frameGray, frameHi);
+                    seedPaper(display, vr.corners, t.storeIdx, t.w / (float) Math.max(1, t.h));
                     lowResWanted = false;
                     trackMiss = 0;
                     sr.result = vr;
@@ -663,6 +674,10 @@ public class FeatureMatcher {
                     return sr;
                 }
             }
+            // 模板光流跟丢：先交给身份无关的纸边四角跟踪，识别不再每帧重扫。
+            if (tryPaper(display, frameGray, sr, tsMs, preferredStoreIdx, budget, false)) {
+                return sr;
+            }
             lowResWanted = true;
             trackMiss++;
             int missBudget = lastPoseSmall() ? p.maxTrackMissSmall : p.maxTrackMiss;
@@ -672,6 +687,10 @@ public class FeatureMatcher {
         }
 
         // ---- 第二段：ORB 检测 + 匹配 ----
+        // 模板没锁定时也先看纸边跟踪是否还在；在就沿用上次身份，识别按低频跑。
+        if (tryPaper(display, frameGray, sr, tsMs, preferredStoreIdx, budget, deep)) {
+            return sr;
+        }
         if (frameGray == null || frameGray.empty()) {
             return sr;
         }
@@ -711,6 +730,8 @@ public class FeatureMatcher {
             sr.result = r;
             setHit(sr, best.target);
             notePose(r.corners, sr.frameW, sr.frameH);
+            seedPaper(frameHi, r.corners, best.target.storeIdx,
+                    best.target.w / (float) Math.max(1, best.target.h));
             // 命中即置顶：同一张照片反复对准时，下一次扫描第一顺位就能确认
             noteHit(best.target.storeIdx);
             sweepScanned = 0;
@@ -1223,6 +1244,89 @@ public class FeatureMatcher {
     }
 
     /** 记下这一帧目标占画面的比例：拉远后按小目标放宽跟踪门槛 */
+    private void seedPaper(Mat gray, float[] corners, int storeIdx, float aspect) {
+        if (gray == null || gray.empty() || corners == null || corners.length < 8) return;
+        paper.seed(gray, corners);
+        paperStoreIdx = storeIdx;
+        paperAspect = aspect;
+        paperRecognizeDue = false;
+    }
+
+    /**
+     * 身份无关的纸边四角兜底：模板光流跟丢时，网格光流继续跟踪纸面；
+     * 期间按 paperRecognizeEveryMs 跑一次 ORB，只更新“这是哪张图”。
+     */
+    private boolean tryPaper(Mat display, Mat frameGray, ScanResult sr, long tsMs,
+                             int preferred, int budget, boolean deep) {
+        if (!paper.isInited()) return false;
+        PaperQuadTracker.Quad pq = paper.update(display);
+        if (pq == null) return false;
+        boolean due = p.paperRecognizeEveryMs > 0
+                && tsMs - paperLastRecognizeMs >= p.paperRecognizeEveryMs;
+        if (due) {
+            if (frameGray != null && !frameGray.empty()) {
+                paperLastRecognizeMs = tsMs;
+                paperRecognizeDue = false;
+                long tMatch = System.nanoTime();
+                MatOfKeyPoint kp = new MatOfKeyPoint();
+                Mat desc = new Mat();
+                try {
+                    frameOrb.detectAndCompute(frameGray, emptyMask, kp, desc);
+                    sr.stats.orbMs = ms(tMatch);
+                    if (!desc.empty() && kp.toList().size() >= p.minGood) {
+                        List<KeyPoint> kps = kp.toList();
+                        int prefer = paperStoreIdx >= 0 ? paperStoreIdx : preferred;
+                        List<Target> order = pickTargets(prefer, Math.max(1, budget));
+                        long tm = System.nanoTime();
+                        Candidate best = match(order, kps, desc, false);
+                        if (best == null && deep) best = match(order, kps, desc, true);
+                        sr.stats.matchMs = ms(tm);
+                        sr.scanned = order.size();
+                        sweepScanned += order.size();
+                        if (best != null) {
+                            Result r = finish(best, frameGray, display, true);
+                            if (r != null) {
+                                sr.result = r;
+                                setHit(sr, best.target);
+                                notePose(r.corners, sr.frameW, sr.frameH);
+                                seedTrack(best.target, r, frameGray, display);
+                                seedPaper(display, r.corners, best.target.storeIdx,
+                                        best.target.w / (float) Math.max(1, best.target.h));
+                                noteHit(best.target.storeIdx);
+                                sweepScanned = 0;
+                                lowResWanted = false;
+                                sr.tracked = false;
+                                sr.paperTracked = false;
+                                sr.stats.alignMs = lastAlignMs;
+                                sr.stats.refineMs = lastRefineMs;
+                                return true;
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    Diag.d(TAG, "paper recognize error " + t);
+                } finally {
+                    kp.release();
+                    desc.release();
+                }
+            } else {
+                paperRecognizeDue = true;
+            }
+        }
+        Result r = new Result();
+        System.arraycopy(pq.corners, 0, r.corners, 0, 8);
+        r.ok = true;
+        r.inliers = pq.inliers;
+        r.ncc = -1f;
+        sr.result = r;
+        sr.storeIdx = paperStoreIdx;
+        sr.targetAspect = paperAspect;
+        sr.tracked = false;
+        sr.paperTracked = true;
+        notePose(r.corners, display.cols(), display.rows());
+        return true;
+    }
+
     private void notePose(float[] corners, int w, int h) {
         if (corners == null) return;
         double frameArea = (double) Math.max(1, w) * Math.max(1, h);
