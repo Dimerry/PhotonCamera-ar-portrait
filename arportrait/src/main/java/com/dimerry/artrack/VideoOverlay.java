@@ -104,6 +104,8 @@ public class VideoOverlay {
     private Thread worker;
     private MediaCodec codec;
     private volatile MediaPlayer player;
+    /** 目标短暂丢失时隐藏并静音，但保留解码器/解码位置，重新命中后直接续播。 */
+    private volatile boolean muted = false;
     private Source current;
     private CacheDataSource stream;
     private VideoGlView glView;
@@ -114,6 +116,17 @@ public class VideoOverlay {
 
     public boolean isPlaying() {
         return running;
+    }
+
+    public void setMuted(boolean value) {
+        muted = value;
+        MediaPlayer mp = player;
+        if (mp != null) {
+            try {
+                mp.setVolume(value ? 0f : 1f, value ? 0f : 1f);
+            } catch (Throwable ignore) {
+            }
+        }
     }
 
     public void play(Context ctx, Source src, ErrorSink onError) {
@@ -132,6 +145,7 @@ public class VideoOverlay {
         if (running && src.sameAs(current)) return;
         Trace.log("Video", "play src=" + (src.local != null ? src.local.getAbsolutePath() : src.url));
         stop();
+        muted = false;
         final int gen = ++playGen;
         running = true;
         current = src;
@@ -215,7 +229,7 @@ public class VideoOverlay {
                     mp.setDataSource(ctx, Uri.parse(src.url), headers);
                 }
                 mp.setLooping(true);
-                mp.setVolume(1f, 1f);
+                mp.setVolume(muted ? 0f : 1f, muted ? 0f : 1f);
                 mp.setOnErrorListener((m, what, extra) -> {
                     Log.w(TAG, "audio error " + what + "/" + extra);
                     return true;

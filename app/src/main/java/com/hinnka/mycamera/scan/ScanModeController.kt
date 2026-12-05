@@ -229,8 +229,16 @@ class ScanModeController(
             // 偶发丢一帧不要把框和视频立刻收掉：保持 260ms，避免识别/视频在
             // “有→无→有”之间来回跳。超过 120ms 先停视频，只留框。
             if (smoother.isInited() && lastOkTs > 0 && nowMs - lastOkTs < HOLD_MS) {
-                // 保持期间连视频也不收：识别偶发丢几帧时重启视频，观感就是“狂跳”。
                 return
+            }
+            // 框最多保持 260ms；视频单独留 2.5s 的“隐藏但不停解码”窗口。
+            // 这样丢帧时画面不会残留，重新命中时也不会从第 0 帧重启造成跳变。
+            val keepVideo = videoIdx >= 0 && lastOkTs > 0 && nowMs - lastOkTs < VIDEO_HOLD_MS
+            if (keepVideo) {
+                videoView?.showVideo(false)
+                videoOverlay?.setMuted(true)
+            } else {
+                stopVideo()
             }
             engine.setPreferred(-1)
             smoother.reset()
@@ -249,7 +257,6 @@ class ScanModeController(
                 showBorder = borderMode != 0,
                 borderOnly = borderMode == 2,
             )
-            stopVideo()
             return
         }
         lastOkTs = nowMs
@@ -314,8 +321,16 @@ class ScanModeController(
             videoCandidateIdx = sr.storeIdx
             videoCandidateFrames = 1
         }
-        // 新目标连续两帧确认后再换视频，偶发误匹配不会把正在播的视频重启。
-        if (!ui.value.borderOnly && videoCandidateFrames >= 4) startVideoIfNeeded(sr.storeIdx)
+        if (!ui.value.borderOnly) {
+            if (videoIdx == sr.storeIdx && videoOverlay?.isPlaying == true) {
+                // 短暂丢失时只是隐藏/静音，重新命中直接显示，不重启解码。
+                videoView?.showVideo(true)
+                videoOverlay?.setMuted(false)
+            } else if (videoCandidateFrames >= 4) {
+                // 新目标连续确认后再换视频，偶发误匹配不会把正在播的视频重启。
+                startVideoIfNeeded(sr.storeIdx)
+            }
+        }
         updateVideoGain()
 
         // 记录这一帧的位姿，渲染循环按陀螺仪增量把框推到上屏时刻。
@@ -373,7 +388,10 @@ class ScanModeController(
 
     private fun startVideoIfNeeded(idx: Int) {
         if (idx < 0 || ui.value.borderOnly) return
-        if (idx == videoIdx) return
+        if (idx == videoIdx) {
+            if (videoOverlay?.isPlaying == true) return
+            videoIdx = -1
+        }
         if (idx == videoLookupIdx) return
         val videoFile = engine.videoFile(idx)
         if (videoFile != null) {
@@ -609,6 +627,7 @@ class ScanModeController(
         private const val PRED_DEAD_PX = 1.6f
         private const val PRED_SMOOTH = 0.55f
         /** 偶发丢帧保持时长：与旧 AR 客户端一致，避免框/视频闪烁。 */
-        private const val HOLD_MS = 700L
+        private const val HOLD_MS = 260L
+        private const val VIDEO_HOLD_MS = 2_500L
     }
 }
