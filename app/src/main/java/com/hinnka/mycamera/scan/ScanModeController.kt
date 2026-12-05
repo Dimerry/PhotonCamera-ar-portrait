@@ -21,21 +21,15 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 data class ScanUiState(
-    val active: Boolean = false,
     val status: String = "正在启动扫描…",
     /** 显示方向归一化四角，TL,TR,BR,BL；空表示没有锁定。 */
     val quad: List<Float> = emptyList(),
-    val hit: Boolean = false,
-    val inliers: Int = 0,
-    val targetName: String = "",
     /** 识别质量低：独立小红点，不再拼进状态文字里改变胶囊宽度。 */
     val weakSignal: Boolean = false,
     /** 追踪框三态：关闭时不画框；仅追踪框时只画框不叠视频。 */
     val showBorder: Boolean = true,
     val borderOnly: Boolean = false,
-) {
-    val hasQuad: Boolean get() = quad.size == 8
-}
+)
 
 /**
  * 把 ar-portrait 的 TraceAR 识别引擎接到 Photon Camera 的预览 YUV 管线上。
@@ -61,7 +55,7 @@ class ScanModeController(
 
         override fun onStatus(text: String) {
             if (released) return
-            ui.value = ui.value.copy(active = true, status = text)
+            ui.value = ui.value.copy(status = text)
         }
 
         override fun onResult(result: ScanEngine.ScanResult?) {
@@ -100,7 +94,6 @@ class ScanModeController(
     fun start() {
         refreshBorderMode()
         ui.value = ScanUiState(
-            active = true,
             status = "正在启动扫描…",
             showBorder = borderMode != 0,
             borderOnly = borderMode == 2,
@@ -146,7 +139,7 @@ class ScanModeController(
         channel.setScanTap(null)
         engine.release()
         stopVideo()
-        ui.value = ScanUiState(active = false, status = "")
+        ui.value = ScanUiState(status = "")
     }
 
     private fun onFrame(frame: StabilizationImageReader.AcquiredImage) {
@@ -200,9 +193,6 @@ class ScanModeController(
                     stopVideo()
                     ui.value = ui.value.copy(
                         quad = emptyList(),
-                        hit = false,
-                        inliers = 0,
-                        targetName = "",
                         weakSignal = false,
                     )
                 }
@@ -251,9 +241,6 @@ class ScanModeController(
         targetAspect = result.targetAspect
         ui.value = ui.value.copy(
             status = "自动识别 · $name",
-            hit = true,
-            inliers = result.inliers,
-            targetName = name,
             weakSignal = result.weak,
             showBorder = borderMode != 0,
             borderOnly = borderMode == 2,
@@ -304,7 +291,7 @@ class ScanModeController(
     }
 
     private fun publishStatus() {
-        ui.value = ui.value.copy(active = true, status = statusText())
+        ui.value = ui.value.copy(status = statusText())
     }
 
     private fun clearTracked() {
@@ -316,9 +303,6 @@ class ScanModeController(
         stopRenderLoop()
         ui.value = ui.value.copy(
             quad = emptyList(),
-            hit = false,
-            inliers = 0,
-            targetName = "",
             weakSignal = false,
             showBorder = borderMode != 0,
             borderOnly = borderMode == 2,
