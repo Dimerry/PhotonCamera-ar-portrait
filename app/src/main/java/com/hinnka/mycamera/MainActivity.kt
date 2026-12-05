@@ -693,14 +693,6 @@ fun NavigationHost(
                             onSettingsClick = {
                                 navController.navigate(Routes.SETTINGS)
                             },
-                            onTargetScanClick = {
-                                context.startActivity(
-                                    Intent(context, com.dimerry.artrack.MainActivity::class.java).apply {
-                                        putExtra(com.dimerry.artrack.MainActivity.EXTRA_START_SCAN, true)
-                                        putExtra(com.dimerry.artrack.MainActivity.EXTRA_SCAN_BACK_FINISH, true)
-                                    }
-                                )
-                            },
                             onFilterManagementClick = { lutId ->
                                 navController.navigate(
                                     Routes.filterManagement(
@@ -747,14 +739,6 @@ fun NavigationHost(
                         onSettingsClick = {
                             navController.navigate(Routes.SETTINGS)
                         },
-                        onTargetScanClick = {
-                                context.startActivity(
-                                    Intent(context, com.dimerry.artrack.MainActivity::class.java).apply {
-                                        putExtra(com.dimerry.artrack.MainActivity.EXTRA_START_SCAN, true)
-                                        putExtra(com.dimerry.artrack.MainActivity.EXTRA_SCAN_BACK_FINISH, true)
-                                    }
-                                )
-                            },
                         onFilterManagementClick = { lutId ->
                             navController.navigate(
                                 Routes.filterManagement(

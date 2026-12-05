@@ -256,7 +256,6 @@ fun CameraScreen(
     onToolboxClick: () -> Unit,
     onPresetEditClick: (String?) -> Unit,
     onPresetManagementClick: () -> Unit,
-    onTargetScanClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val preferencesRepository = rememberUserPreferencesRepository()

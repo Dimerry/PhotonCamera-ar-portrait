@@ -3330,8 +3330,6 @@ fun SettingsScreen(
 }
 
 private const val AR_PREFS = "artrack"
-private const val AR_K_GYRO_PREDICT = "gyro_predict"
-private const val AR_K_PREDICT_SPAN = "predict_span_ms"
 private const val AR_K_BORDER_MODE = "border_mode"
 private const val AR_K_BORDER_VIDEO = "border_with_video"
 
@@ -3358,12 +3356,6 @@ private fun ArAlbumSettingsSection(
 
     val loggedIn = remember(revision) { backend.loggedIn() }
     val signedInUser = remember(revision) { backend.user() ?: "" }
-    val gyroPredict = remember(revision) {
-        prefs.getBoolean(AR_K_GYRO_PREDICT, true)
-    }
-    val predictSpan = remember(revision) {
-        prefs.getInt(AR_K_PREDICT_SPAN, 40)
-    }
     val borderMode = remember(revision) { arBorderMode(prefs) }
 
     val cloudAlbumAction: () -> Unit = {
@@ -3448,39 +3440,6 @@ private fun ArAlbumSettingsSection(
                         revision++
                     }
                 }
-            }
-        )
-
-        SettingsCategoryDivider()
-
-        SwitchSettingItem(
-            title = stringResource(R.string.settings_ar_gyro_predict),
-            description = stringResource(
-                if (gyroPredict) {
-                    R.string.settings_ar_gyro_predict_on
-                } else {
-                    R.string.settings_ar_gyro_predict_off
-                }
-            ),
-            checked = gyroPredict,
-            onCheckedChange = { enabled ->
-                prefs.edit().putBoolean(AR_K_GYRO_PREDICT, enabled).apply()
-                revision++
-            }
-        )
-
-        SettingsCategoryDivider()
-
-        NavigationSettingItem(
-            title = stringResource(R.string.settings_ar_predict_span),
-            description = stringResource(
-                R.string.settings_ar_predict_span_value,
-                predictSpan
-            ),
-            onClick = {
-                val next = if (predictSpan >= 100) 0 else predictSpan + 20
-                prefs.edit().putInt(AR_K_PREDICT_SPAN, next).apply()
-                revision++
             }
         )
 

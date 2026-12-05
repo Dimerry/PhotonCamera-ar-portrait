@@ -4,20 +4,6 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application>
-        <activity
-            android:name=".MainActivity"
-            android:exported="false"
-            android:label="@string/ar_target_scan_title"
-            android:screenOrientation="portrait"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
-            android:theme="@style/ArAppTheme" />
-
-        <activity
-            android:name=".SettingsActivity"
-            android:exported="false"
-            android:label="@string/ar_settings_title"
-            android:screenOrientation="portrait"
-            android:theme="@style/ArSettingsTheme" />
 
         <activity
             android:name=".CloudAlbumActivity"

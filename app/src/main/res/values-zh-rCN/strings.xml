@@ -1563,11 +1563,6 @@
     <string name="settings_ar_family_description">创建家庭和分享照片</string>
     <string name="settings_ar_sync_targets">同步目标库</string>
     <string name="settings_ar_sync_targets_description">下载目标图和 AR 视频</string>
-    <string name="settings_ar_gyro_predict">陀螺仪补偿</string>
-    <string name="settings_ar_gyro_predict_on">开启 · 扫视时四角更跟手</string>
-    <string name="settings_ar_gyro_predict_off">关闭</string>
-    <string name="settings_ar_predict_span">补偿强度</string>
-    <string name="settings_ar_predict_span_value">%1$d ms</string>
     <string name="settings_ar_border_mode">显示追踪框</string>
     <string name="settings_ar_border_off">已关闭</string>
     <string name="settings_ar_border_on">已开启</string>
