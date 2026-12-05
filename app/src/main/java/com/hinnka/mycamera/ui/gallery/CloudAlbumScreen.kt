@@ -19,14 +19,22 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -40,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -57,6 +66,7 @@ import coil.compose.AsyncImage
 import com.dimerry.artrack.Backend
 import com.dimerry.artrack.ImageKit
 import com.hinnka.mycamera.R
+import com.hinnka.mycamera.ui.icons.AppIcons
 import com.hinnka.mycamera.ui.theme.AccentColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -170,6 +180,7 @@ internal fun CloudAlbumTabContent(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CloudPhotoDetailScreen(
     items: List<Backend.RemoteItem>,
@@ -196,6 +207,9 @@ internal fun CloudPhotoDetailScreen(
     var renameBusy by remember { mutableStateOf(false) }
     var shareBusy by remember { mutableStateOf(false) }
     var shareUrl by remember { mutableStateOf<String?>(null) }
+    var showMoreActions by remember { mutableStateOf(false) }
+
+    val current = items.getOrNull(pagerState.currentPage)
 
     fun savePhoto(target: Backend.RemoteItem) {
         if (downloading != null) return
@@ -247,182 +261,198 @@ internal fun CloudPhotoDetailScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier.fillMaxSize()
-        ) { page ->
-            val item = items.getOrNull(page) ?: return@HorizontalPager
-            var file by remember(item.id, item.imageName) { mutableStateOf<File?>(null) }
-            var loading by remember(item.id, item.imageName) { mutableStateOf(true) }
-            LaunchedEffect(item.id, item.imageName) {
-                loading = true
-                file = withContext(Dispatchers.IO) {
-                    ensureCloudImageFile(backend, albumDir, item)
-                }
-                loading = false
-            }
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                val local = file
-                if (local != null && local.exists()) {
-                    AsyncImage(
-                        model = local,
-                        contentDescription = item.displayName(),
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else if (loading) {
-                    CircularProgressIndicator(color = AccentColor)
-                } else {
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
                     Text(
-                        text = stringResource(R.string.settings_ar_cloud_load_failed),
-                        color = Color.White.copy(alpha = 0.7f)
+                        text = current?.displayName() ?: "",
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.back),
+                            tint = Color.White
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Black.copy(alpha = 0.88f)
+                )
+            )
+        },
+        bottomBar = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFF0E0E0E))
+                    .navigationBarsPadding()
+            ) {
+                current?.let {
+                    CloudDetailInfo(
+                        item = it,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 2.dp)
                     )
                 }
-            }
-        }
-
-        // top bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(horizontal = 4.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onDismiss) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = stringResource(R.string.back),
-                    tint = Color.White
-                )
-            }
-            val item = items.getOrNull(pagerState.currentPage)
-            Text(
-                text = item?.displayName() ?: "",
-                color = Color.White,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // bottom info + actions
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.60f))
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        ) {
-            val item = items.getOrNull(pagerState.currentPage)
-            val hasVideo = item?.hasVideo() == true
-            if (item != null) {
-                CloudDetailInfo(item)
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
                 Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .horizontalScroll(rememberScrollState()),
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CloudDetailAction(
-                        label = "打印",
-                        onClick = {
-                            val target = item ?: return@CloudDetailAction
-                            onPrint(target)
-                        }
+                    CloudCircleAction(
+                        icon = Icons.Default.Share,
+                        description = "分享",
+                        enabled = current != null && !shareBusy,
+                        loading = shareBusy,
+                        onClick = { current?.let { startShare(it) } }
                     )
-                    CloudDetailAction(
-                        label = if (downloading == "photo") "下载中…" else "下载照片",
-                        enabled = downloading == null,
-                        onClick = {
-                            val target = item ?: return@CloudDetailAction
-                            savePhoto(target)
-                        }
-                    )
-                    if (hasVideo) {
-                        CloudDetailAction(
-                            label = if (downloading == "video") "下载中…" else "下载视频",
-                            enabled = downloading == null,
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CloudCircleAction(
+                            icon = AppIcons.Print,
+                            description = "打印",
+                            enabled = current != null,
+                            onClick = { current?.let(onPrint) }
+                        )
+                        CloudCircleAction(
+                            icon = AppIcons.Download,
+                            description = "下载照片",
+                            enabled = current != null && downloading == null,
+                            loading = downloading == "photo",
+                            onClick = { current?.let { savePhoto(it) } }
+                        )
+                        CloudCircleAction(
+                            icon = Icons.Default.Edit,
+                            description = "重命名",
+                            enabled = current != null,
                             onClick = {
-                                val target = item ?: return@CloudDetailAction
-                                saveVideo(target)
+                                current?.let {
+                                    renameTarget = it
+                                    renameText = it.title.ifBlank { it.displayName() }
+                                }
+                            }
+                        )
+                        CloudCircleAction(
+                            icon = Icons.Default.Delete,
+                            description = "移入回收站",
+                            tint = Color(0xFFFF6B6B),
+                            enabled = current != null,
+                            onClick = {
+                                val target = current ?: return@CloudCircleAction
+                                scope.launch {
+                                    val err = withContext(Dispatchers.IO) {
+                                        try { backend.deleteItem(target.id) } catch (t: Throwable) {
+                                            t.message ?: "error"
+                                        }
+                                    }
+                                    if (err != null) {
+                                        Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                    } else {
+                                        Toast.makeText(context, "已移入回收站", Toast.LENGTH_SHORT).show()
+                                        onDeleted()
+                                        onDismiss()
+                                    }
+                                }
                             }
                         )
                     }
-                    CloudDetailAction(
-                        label = "重命名",
-                        onClick = {
-                            val target = item ?: return@CloudDetailAction
-                            renameTarget = target
-                            renameText = target.title.ifBlank { target.displayName() }
-                        }
+                    CloudCircleAction(
+                        icon = AppIcons.MoreHoriz,
+                        description = "更多",
+                        enabled = current != null,
+                        onClick = { showMoreActions = true }
                     )
-                    CloudDetailAction(
-                        label = if (shareBusy) "生成中…" else "分享",
-                        enabled = !shareBusy,
-                        onClick = {
-                            val target = item ?: return@CloudDetailAction
-                            startShare(target)
-                        }
-                    )
-                    if (hasVideo) {
-                        CloudDetailAction(
-                            label = "播放视频",
-                            onClick = {
-                                val target = item ?: return@CloudDetailAction
-                                onPlayVideo(target)
-                            }
+                }
+            }
+        },
+        containerColor = Color.Black
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .background(Color.Black)
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val item = items.getOrNull(page) ?: return@HorizontalPager
+                var file by remember(item.id, item.imageName) { mutableStateOf<File?>(null) }
+                var loading by remember(item.id, item.imageName) { mutableStateOf(true) }
+                LaunchedEffect(item.id, item.imageName) {
+                    loading = true
+                    file = withContext(Dispatchers.IO) {
+                        ensureCloudImageFile(backend, albumDir, item)
+                    }
+                    loading = false
+                }
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    val local = file
+                    if (local != null && local.exists()) {
+                        AsyncImage(
+                            model = local,
+                            contentDescription = item.displayName(),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
                         )
-                        CloudDetailAction(
-                            label = "更换视频",
-                            onClick = {
-                                val target = item ?: return@CloudDetailAction
-                                onChangeVideo(target)
-                            }
-                        )
+                    } else if (loading) {
+                        CircularProgressIndicator(color = AccentColor)
                     } else {
-                        CloudDetailAction(
-                            label = "上传视频",
-                            onClick = {
-                                val target = item ?: return@CloudDetailAction
-                                onChangeVideo(target)
-                            }
+                        Text(
+                            text = stringResource(R.string.settings_ar_cloud_load_failed),
+                            color = Color.White.copy(alpha = 0.7f)
                         )
                     }
                 }
+            }
+        }
+    }
 
-                CloudDetailAction(
-                    label = "移入回收站",
-                    labelColor = Color(0xFFFF6B6B),
-                    onClick = {
-                        val target = item ?: return@CloudDetailAction
-                        scope.launch {
-                            val err = withContext(Dispatchers.IO) {
-                                try { backend.deleteItem(target.id) } catch (t: Throwable) { t.message ?: "error" }
-                            }
-                            if (err != null) {
-                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                            } else {
-                                Toast.makeText(context, "已移入回收站", Toast.LENGTH_SHORT).show()
-                                onDeleted()
-                                onDismiss()
-                            }
+    val moreItem = current
+    if (showMoreActions && moreItem != null) {
+        Dialog(onDismissRequest = { showMoreActions = false }) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = Color(0xFF1E1E1E),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                    Text(
+                        text = "更多操作",
+                        color = Color.White.copy(alpha = 0.6f),
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                    )
+                    if (moreItem.hasVideo()) {
+                        CloudSheetAction("下载视频", enabled = downloading == null) {
+                            showMoreActions = false
+                            saveVideo(moreItem)
+                        }
+                        CloudSheetAction("播放视频") {
+                            showMoreActions = false
+                            onPlayVideo(moreItem)
+                        }
+                        CloudSheetAction("更换视频") {
+                            showMoreActions = false
+                            onChangeVideo(moreItem)
+                        }
+                    } else {
+                        CloudSheetAction("上传视频") {
+                            showMoreActions = false
+                            onChangeVideo(moreItem)
                         }
                     }
-                )
+                    CloudSheetAction("取消") { showMoreActions = false }
+                }
             }
         }
     }
@@ -483,7 +513,11 @@ internal fun CloudPhotoDetailScreen(
                         Text(url, color = Color.White, fontSize = 13.sp)
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text("7 天内有效，不限访问次数；对方打开后可查看照片和视频。", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                    Text(
+                        "7 天内有效，不限访问次数；对方打开后可查看照片和视频。",
+                        color = Color.White.copy(alpha = 0.6f),
+                        fontSize = 12.sp
+                    )
                 }
             },
             confirmButton = {
@@ -516,8 +550,60 @@ internal fun CloudPhotoDetailScreen(
 }
 
 @Composable
-private fun CloudDetailInfo(item: Backend.RemoteItem) {
-    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+private fun CloudCircleAction(
+    icon: ImageVector,
+    description: String,
+    tint: Color = Color.White,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled && !loading,
+        shape = CircleShape,
+        color = Color.White.copy(alpha = 0.10f),
+        modifier = Modifier.size(44.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    color = AccentColor,
+                    strokeWidth = 2.dp
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = description,
+                    tint = if (enabled) tint else tint.copy(alpha = 0.35f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CloudSheetAction(
+    label: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Text(
+        text = label,
+        color = if (enabled) Color.White else Color.White.copy(alpha = 0.35f),
+        fontSize = 15.sp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+    )
+}
+
+@Composable
+private fun CloudDetailInfo(item: Backend.RemoteItem, modifier: Modifier = Modifier) {
+    Column(modifier = modifier.fillMaxWidth()) {
         val parts = mutableListOf<String>()
         formatCloudDate(item.createdAt)?.let { parts.add(it) }
         if (item.sizeBytes > 0) parts.add(formatCloudBytes(item.sizeBytes))
@@ -591,28 +677,6 @@ private fun ensureCloudVideoFile(
         return null
     }
     return if (out.exists() && out.length() > 0) out else null
-}
-
-@Composable
-private fun CloudDetailAction(
-    label: String,
-    labelColor: Color = Color.White,
-    enabled: Boolean = true,
-    onClick: () -> Unit
-) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        Text(
-            text = label,
-            color = if (enabled) labelColor else labelColor.copy(alpha = 0.38f),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Medium
-        )
-    }
 }
 
 @Composable
@@ -775,7 +839,6 @@ internal fun CloudPrintPreviewDialog(
 
     // 打印机 / 能力 / 打印默认值
     var printers by remember { mutableStateOf<List<Backend.Printer>>(emptyList()) }
-    var printerId by remember(mode) { mutableStateOf<String?>(null) }
     var caps by remember { mutableStateOf<Backend.PrinterCaps?>(null) }
     var quality by remember(mode) { mutableStateOf("high") }
     var colorMode by remember(mode) { mutableStateOf("color") }
@@ -830,8 +893,9 @@ internal fun CloudPrintPreviewDialog(
         }
     }
 
-    val effectivePrinterId = printerId
-        ?: printers.firstOrNull { it.isDefault }?.id
+    // 打印预览固定使用服务端默认打印机（用户要求隐藏打印机选择）；
+    // 仍读取默认打印机能力来显示质量/颜色/纸张类型。
+    val effectivePrinterId = printers.firstOrNull { it.isDefault }?.id
         ?: printers.firstOrNull()?.id
     LaunchedEffect(effectivePrinterId) {
         if (effectivePrinterId == null) {
@@ -960,22 +1024,6 @@ internal fun CloudPrintPreviewDialog(
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))
-
-                // 打印机
-                SectionLabel("打印机")
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OptionChip("跟随默认", selected = printerId == null) { printerId = null }
-                    printers.forEach { p ->
-                        OptionChip(p.label(), selected = printerId == p.id) { printerId = p.id }
-                    }
-                }
-                if (printers.isEmpty()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text("未发现打印机，将使用服务端默认打印机", color = Color.White.copy(alpha = 0.45f), fontSize = 11.sp)
-                }
 
                 Spacer(modifier = Modifier.height(10.dp))
                 if (mode == "idphoto") {
@@ -1234,7 +1282,7 @@ internal fun CloudPrintPreviewDialog(
                                     backend.submitPrintJob(
                                         mode, itemIds, paper, idSize, marginMm, copies, "",
                                         borderCustom && mode == "photo", borderText, borderFont, borderSize,
-                                        transforms, printerId, quality, colorMode, mediaType
+                                        transforms, null, quality, colorMode, mediaType
                                     )
                                 }
                                 submitting = false
