@@ -59,13 +59,11 @@ enum class ZoomDisplayMode {
     }
 }
 
-private val ZoomBarHeight = 48.dp
-private val ZoomBarTrackHeight = 30.dp
+private val ZoomBarHeight = 50.dp
+private val ZoomBarTrackHeight = 32.dp
 private val ZoomBarReadoutHeight = 18.dp
-private val LensSelectorWidth = 80.dp
+private val LensSelectorWidth = 90.dp
 private const val ZoomDragSensitivity = 0.0045f
-/** 变焦环常驻显示；拉大可视倍率范围，让刻度间距大幅缩短 */
-private const val ZoomRingVisibleRatioRange = 6f
 
 private enum class LensKind {
     ULTRA_WIDE,
@@ -73,100 +71,56 @@ private enum class LensKind {
     TELEPHOTO
 }
 
-/** 一个焦距范围段。start/end 为变焦倍率，cameraId 为该段对应的物理镜头。 */
-private data class ZoomSegment(
-    val kind: LensKind,
-    val start: Float,
-    val end: Float,
-    val cameraId: String?,
-    val cameraLabel: String?
+private data class LensChoice(
+    val camera: CameraInfo,
+    val kind: LensKind
 )
 
-private fun pickZoomCamera(candidates: List<CameraInfo>, prefer: (CameraInfo) -> Float): CameraInfo? {
+private fun LensKind.matches(camera: CameraInfo?): Boolean {
+    if (camera == null) return false
+    return when (this) {
+        LensKind.ULTRA_WIDE -> camera.lensType == LensType.BACK_ULTRA_WIDE
+        LensKind.STANDARD ->
+            camera.lensType == LensType.BACK_MAIN || camera.lensType == LensType.FRONT
+        LensKind.TELEPHOTO -> camera.lensType == LensType.BACK_TELEPHOTO
+    }
+}
+
+private fun LensKind.lensType(): LensType = when (this) {
+    LensKind.ULTRA_WIDE -> LensType.BACK_ULTRA_WIDE
+    LensKind.STANDARD -> LensType.BACK_MAIN
+    LensKind.TELEPHOTO -> LensType.BACK_TELEPHOTO
+}
+
+private fun pickCamera(candidates: List<CameraInfo>, prefer: (CameraInfo) -> Float): CameraInfo? {
     return candidates.firstOrNull { !it.isVirtualIszLens }
         ?: candidates.minByOrNull(prefer)
 }
 
 /**
- * 将当前相机的变焦范围拆成 广角 / 标准 / 长焦 三个焦距范围段。
- * 有对应物理镜头时优先挂到该镜头；没有时保留范围段，点击直接变焦到段起点。
+ * 以设备识别出的后置摄像头为准，按 广角 -> 标准 -> 长焦 排列。
+ * 前置摄像头只显示一个标准镜头；数量不足时只显示实际存在的镜头。
  */
-private fun buildZoomSegments(
+private fun buildLensChoices(
     availableCameras: List<CameraInfo>,
-    currentCamera: CameraInfo?,
-    minZoom: Float,
-    maxZoom: Float
-): List<ZoomSegment> {
+    currentCamera: CameraInfo?
+): List<LensChoice> {
     if (currentCamera?.lensType == LensType.FRONT) {
-        return listOf(
-            ZoomSegment(
-                kind = LensKind.STANDARD,
-                start = minZoom,
-                end = maxZoom,
-                cameraId = currentCamera.cameraId,
-                cameraLabel = currentCamera.getLensDisplayName()
-            )
-        )
+        val front = availableCameras.firstOrNull { it.lensType == LensType.FRONT }
+        return listOfNotNull(front?.let { LensChoice(it, LensKind.STANDARD) })
     }
 
-    val zoomCameras = availableCameras.filter {
-        it.lensType != LensType.FRONT &&
-            it.lensType != LensType.BACK_MACRO &&
-            it.displayIntrinsicZoomRatio > 0f
-    }
-
-    val wideCamera = pickZoomCamera(
-        zoomCameras.filter { it.lensType == LensType.BACK_ULTRA_WIDE }
-    ) { it.displayIntrinsicZoomRatio }
-    val mainCamera = pickZoomCamera(
-        zoomCameras.filter { it.lensType == LensType.BACK_MAIN }
-    ) { abs(it.displayIntrinsicZoomRatio - 1f) }
-    val teleCameras = zoomCameras
-        .filter { it.lensType == LensType.BACK_TELEPHOTO }
-        .sortedBy { it.displayIntrinsicZoomRatio }
-    val teleCamera = teleCameras.firstOrNull()
-
-    val mainRatio = (mainCamera?.displayIntrinsicZoomRatio ?: 1f).coerceIn(minZoom, maxZoom)
-    val teleStart = teleCamera?.displayIntrinsicZoomRatio?.coerceIn(minZoom, maxZoom)
-    val segments = mutableListOf<ZoomSegment>()
-
-    if (wideCamera != null || minZoom < mainRatio - 0.01f) {
-        segments += ZoomSegment(
-            kind = LensKind.ULTRA_WIDE,
-            start = minZoom,
-            end = mainRatio,
-            cameraId = wideCamera?.cameraId,
-            cameraLabel = wideCamera?.getLensDisplayName()
-        )
-    }
-
-    segments += ZoomSegment(
-        kind = LensKind.STANDARD,
-        start = mainRatio,
-        end = if (teleStart != null && teleStart > mainRatio + 0.01f) teleStart else maxZoom,
-        cameraId = mainCamera?.cameraId,
-        cameraLabel = mainCamera?.getLensDisplayName()
-    )
-
-    if (teleCamera != null && teleStart != null) {
-        segments += ZoomSegment(
-            kind = LensKind.TELEPHOTO,
-            start = teleStart,
-            end = maxZoom,
-            cameraId = teleCamera.cameraId,
-            cameraLabel = teleCamera.getLensDisplayName()
-        )
-    }
-
-    return segments.sortedBy { it.start }
-}
-
-private fun findSelectedSegment(
-    segments: List<ZoomSegment>,
-    zoomRatio: Float
-): ZoomSegment? {
-    if (segments.isEmpty()) return null
-    return segments.lastOrNull { zoomRatio >= it.start - 0.01f } ?: segments.first()
+    return listOf(LensKind.ULTRA_WIDE, LensKind.STANDARD, LensKind.TELEPHOTO)
+        .mapNotNull { kind ->
+            val candidates = availableCameras.filter {
+                it.lensType == kind.lensType() && it.displayIntrinsicZoomRatio > 0f
+            }
+            val chosen = pickCamera(candidates) {
+                if (kind == LensKind.STANDARD) abs(it.displayIntrinsicZoomRatio - 1f)
+                else it.displayIntrinsicZoomRatio
+            }
+            chosen?.let { LensChoice(it, kind) }
+        }
 }
 
 @Composable
@@ -184,7 +138,6 @@ fun ZoomControlBar(
     val currentCamera = availableCameras.find { it.cameraId == currentCameraId }
     val isCameraReady = currentCamera != null
 
-    // 获取当前相机信息
     val mainCamera = availableCameras.find {
         it.lensType == if (currentCamera?.lensType == LensType.FRONT) {
             LensType.FRONT
@@ -193,50 +146,55 @@ fun ZoomControlBar(
         }
     }
 
-    // 根据可用相机计算变焦档位
+    // 当前镜头的变焦范围：选择镜头后只在这个范围内缩放，不再自动切换镜头
+    val cameraIntrinsic = currentCamera?.displayIntrinsicZoomRatio
+        ?.takeIf { it > 0f }
+        ?: currentCamera?.intrinsicZoomRatio?.takeIf { it > 0f }
+        ?: 1f
+    val minZoom = remember(currentCamera) {
+        currentCamera?.let { it.minZoom * cameraIntrinsic } ?: 1f
+    }
+    val maxZoom = remember(currentCamera) {
+        currentCamera?.let { it.maxZoom * cameraIntrinsic } ?: 1f
+    }
+
+    // 当前镜头的 35mm 等效焦距基准
+    val mainIntrinsic = mainCamera?.displayIntrinsicZoomRatio
+        ?.takeIf { it > 0f }
+        ?: 1f
+    val mainFocal = mainCamera?.focalLength35mmEquivalent
+        ?.takeIf { it > 0f }
+        ?: 23f
+    val cameraFocalBase = currentCamera?.focalLength35mmEquivalent
+        ?.takeIf { it > 0f }
+        ?: (mainFocal * cameraIntrinsic / mainIntrinsic)
+
+    val lensChoices = remember(availableCameras, currentCamera) {
+        buildLensChoices(availableCameras, currentCamera)
+    }
+
+    // 根据当前相机计算变焦档位，并限制在当前镜头的焦距段内
     val customFocalLengths by preferenceValue { it.customFocalLengths }
     val hiddenFocalLengths by preferenceValue { it.hiddenFocalLengths }
     val lensZoomStops = remember(availableCameras, currentCamera) {
         viewModel.calculateLensZoomStops(availableCameras, currentCamera)
     }
-    val zoomStops = remember(lensZoomStops, mainCamera, currentCamera, customFocalLengths, hiddenFocalLengths) {
+    val zoomStops = remember(
+        lensZoomStops, mainCamera, currentCamera, customFocalLengths, hiddenFocalLengths, minZoom, maxZoom
+    ) {
         viewModel.allZoomStops(
             lensZoomStops,
             mainCamera,
             currentCamera,
             customFocalLengths,
             hiddenFocalLengths
-        )
-    }
-
-    val zoomCameras = remember(availableCameras, currentCamera) {
-        if (currentCamera?.lensType == LensType.FRONT) {
-            availableCameras.filter { it.lensType == LensType.FRONT && it.displayIntrinsicZoomRatio > 0f }
-        } else {
-            availableCameras.filter {
-                it.lensType != LensType.FRONT &&
-                    it.lensType != LensType.BACK_MACRO &&
-                    it.displayIntrinsicZoomRatio > 0f
-            }
-        }
-    }
-    val minZoom = remember(zoomCameras) {
-        zoomCameras.minOfOrNull { it.minZoom * it.displayIntrinsicZoomRatio } ?: 1f
-    }
-    val maxZoom = remember(zoomCameras) {
-        zoomCameras.maxOfOrNull { it.maxZoom * it.displayIntrinsicZoomRatio } ?: 20f
-    }
-
-    val segments = remember(availableCameras, currentCamera, minZoom, maxZoom) {
-        buildZoomSegments(availableCameras, currentCamera, minZoom, maxZoom)
+        ).filter { it >= minZoom - 0.01f && it <= maxZoom + 0.01f }
     }
 
     val cameraState by viewModel.state.collectAsState()
 
     var internalZoomRatio by remember { mutableFloatStateOf(zoomRatio) }
     var isDragging by remember { mutableStateOf(false) }
-
-    val selectedSegment = findSelectedSegment(segments, internalZoomRatio)
 
     fun settleZoom() {
         val settlement = settleContinuousZoomStop(
@@ -249,10 +207,10 @@ fun ZoomControlBar(
         }
     }
 
-    // 外部变焦（Pinch/音量键）同步；拖拽期间以内部值为准，避免“拉回”
+    // 外部变焦同步；拖拽期间以内部值为准
     LaunchedEffect(zoomRatio, isDragging) {
         if (!isDragging) {
-            internalZoomRatio = zoomRatio
+            internalZoomRatio = zoomRatio.coerceIn(minZoom, maxZoom)
         }
     }
 
@@ -263,9 +221,7 @@ fun ZoomControlBar(
             .pointerInput(isCameraReady, minZoom, maxZoom) {
                 if (!isCameraReady) return@pointerInput
                 detectHorizontalDragGestures(
-                    onDragStart = {
-                        isDragging = true
-                    },
+                    onDragStart = { isDragging = true },
                     onHorizontalDrag = { change, dragAmount ->
                         change.consume()
                         val newZoom = (
@@ -294,13 +250,17 @@ fun ZoomControlBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 LensSelector(
-                    segments = segments,
-                    selectedSegment = selectedSegment,
-                    onSegmentClick = { segment ->
-                        if (segment.cameraId != null && segment.cameraId != currentCameraId) {
-                            onLensSwitch(segment.cameraId)
+                    choices = lensChoices,
+                    currentCamera = currentCamera,
+                    currentCameraId = currentCameraId,
+                    onLensClick = { choice ->
+                        if (choice.camera.cameraId == currentCameraId) {
+                            onZoomStopClick(
+                                choice.camera.displayIntrinsicZoomRatio
+                                    .takeIf { it > 0f } ?: 1f
+                            )
                         } else {
-                            onZoomStopClick(segment.start.coerceIn(minZoom, maxZoom))
+                            onLensSwitch(choice.camera.cameraId)
                         }
                     },
                     modifier = Modifier
@@ -327,7 +287,8 @@ fun ZoomControlBar(
                             zoomRatio = internalZoomRatio,
                             minZoom = minZoom,
                             maxZoom = maxZoom,
-                            mainCamera = mainCamera,
+                            cameraIntrinsic = cameraIntrinsic,
+                            cameraFocalBase = cameraFocalBase,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
@@ -353,7 +314,7 @@ fun ZoomControlBar(
             ) {
                 if (isCameraReady) {
                     Text(
-                        text = formatFocalLengthMm(internalZoomRatio, mainCamera),
+                        text = formatFocalLengthMm(internalZoomRatio, cameraIntrinsic, cameraFocalBase),
                         style = TextStyle(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -373,21 +334,23 @@ fun ZoomControlBar(
 
 @Composable
 private fun LensSelector(
-    segments: List<ZoomSegment>,
-    selectedSegment: ZoomSegment?,
-    onSegmentClick: (ZoomSegment) -> Unit,
+    choices: List<LensChoice>,
+    currentCamera: CameraInfo?,
+    currentCameraId: String,
+    onLensClick: (LensChoice) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(0.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        segments.forEach { segment ->
+        choices.forEach { choice ->
+            val selected = choice.kind.matches(currentCamera)
             LensGlyphButton(
-                segment = segment,
-                selected = segment == selectedSegment,
-                onClick = { onSegmentClick(segment) }
+                choice = choice,
+                selected = selected,
+                onClick = { onLensClick(choice) }
             )
         }
     }
@@ -395,32 +358,32 @@ private fun LensSelector(
 
 @Composable
 private fun LensGlyphButton(
-    segment: ZoomSegment,
+    choice: LensChoice,
     selected: Boolean,
     onClick: () -> Unit
 ) {
     val tint = if (selected) AccentColor else Color.White
     Box(
         modifier = Modifier
-            .size(26.dp)
-            .pointerInput(segment.kind, segment.start, segment.end, segment.cameraId) {
+            .size(30.dp)
+            .pointerInput(choice.camera.cameraId, selected) {
                 detectTapGestures { onClick() }
             }
             .semantics {
-                contentDescription = segment.cameraLabel ?: segment.kind.name
+                contentDescription = choice.camera.getLensDisplayName()
             },
         contentAlignment = Alignment.Center
     ) {
         LensGlyph(
-            kind = segment.kind,
+            kind = choice.kind,
             tint = tint,
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(28.dp)
         )
         if (selected) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .size(width = 8.dp, height = 2.dp)
+                    .size(width = 10.dp, height = 2.dp)
                     .background(tint, CircleShape)
             )
         }
@@ -435,17 +398,17 @@ private fun LensGlyph(
 ) {
     Canvas(modifier = modifier) {
         val unit = size.minDimension / 24f
-        // 先画一层深色描边作为阴影，保证在明亮预览上也能看清线条
+        // 深色描边阴影，保证在明亮预览上也能看清线条
         drawLensGlyph(
             kind = kind,
-            color = Color.Black.copy(alpha = 0.45f),
-            strokeWidth = 2.5f * unit,
+            color = Color.Black.copy(alpha = 0.5f),
+            strokeWidth = 2.2f * unit,
             unit = unit
         )
         drawLensGlyph(
             kind = kind,
             color = tint,
-            strokeWidth = 1.5f * unit,
+            strokeWidth = 1.15f * unit,
             unit = unit
         )
     }
@@ -492,50 +455,68 @@ private fun DrawScope.drawLensGlyph(
         )
     }
 
-    fun arc(cx: Float, cy: Float, radius: Float, startAngle: Float, sweepAngle: Float) {
-        drawArc(
-            color = color,
-            startAngle = startAngle,
-            sweepAngle = sweepAngle,
-            useCenter = false,
-            topLeft = Offset((cx - radius) * unit, (cy - radius) * unit),
-            size = Size(radius * 2f * unit, radius * 2f * unit),
-            style = stroke
-        )
-    }
-
+    // 统一方向：镜筒水平，前组镜片一律朝右
     when (kind) {
         LensKind.ULTRA_WIDE -> {
-            // 短而宽的镜筒 + 大前组，视场角最宽
-            rect(left = 2.0f, top = 6.2f, width = 10.6f, height = 11.6f, radius = 2.6f)
-            rect(left = 12.2f, top = 7.4f, width = 3.2f, height = 9.2f, radius = 1.6f)
-            circle(cx = 7.4f, cy = 12f, radius = 1.9f)
-            line(x1 = 10.2f, y1 = 9.2f, x2 = 10.2f, y2 = 14.8f)
-            line(x1 = 15.4f, y1 = 12f, x2 = 21.8f, y2 = 4.0f)
-            line(x1 = 15.4f, y1 = 12f, x2 = 21.8f, y2 = 20.0f)
-            arc(cx = 15.4f, cy = 12f, radius = 6.4f, startAngle = -52f, sweepAngle = 104f)
+            // 广角：短而宽的镜筒 + 大前组 + 较疏的镜片环
+            rect(left = 1.5f, top = 7.5f, width = 16.5f, height = 9.0f, radius = 2.0f)
+            rect(left = 18.0f, top = 8.2f, width = 3.5f, height = 7.6f, radius = 1.6f)
+            circle(cx = 15.4f, cy = 12f, radius = 2.2f)
+            line(x1 = 7.8f, y1 = 8.3f, x2 = 7.8f, y2 = 15.7f)
+            line(x1 = 9.6f, y1 = 8.3f, x2 = 9.6f, y2 = 15.7f)
+            line(x1 = 18.0f, y1 = 9.2f, x2 = 21.5f, y2 = 9.2f)
+            line(x1 = 18.0f, y1 = 14.8f, x2 = 21.5f, y2 = 14.8f)
         }
         LensKind.STANDARD -> {
-            // 中等长度镜筒，标准视场
-            rect(left = 4.2f, top = 7.4f, width = 9.2f, height = 9.2f, radius = 2.2f)
-            rect(left = 13.0f, top = 8.2f, width = 3.0f, height = 7.6f, radius = 1.5f)
-            circle(cx = 8.6f, cy = 12f, radius = 1.9f)
-            line(x1 = 10.8f, y1 = 9.4f, x2 = 10.8f, y2 = 14.6f)
-            line(x1 = 16.0f, y1 = 12f, x2 = 21.8f, y2 = 7.4f)
-            line(x1 = 16.0f, y1 = 12f, x2 = 21.8f, y2 = 16.6f)
-            arc(cx = 16.0f, cy = 12f, radius = 5.8f, startAngle = -37f, sweepAngle = 74f)
+            // 标准：中等长度镜筒 + 两组镜片环
+            rect(left = 3.5f, top = 8.0f, width = 15.5f, height = 8.0f, radius = 1.8f)
+            rect(left = 19.0f, top = 8.8f, width = 2.8f, height = 6.4f, radius = 1.4f)
+            line(x1 = 7.4f, y1 = 8.4f, x2 = 7.4f, y2 = 15.6f)
+            line(x1 = 9.0f, y1 = 8.4f, x2 = 9.0f, y2 = 15.6f)
+            line(x1 = 12.8f, y1 = 8.4f, x2 = 12.8f, y2 = 15.6f)
+            line(x1 = 14.4f, y1 = 8.4f, x2 = 14.4f, y2 = 15.6f)
+            circle(cx = 11.2f, cy = 12f, radius = 1.7f)
+            line(x1 = 19.0f, y1 = 9.6f, x2 = 21.8f, y2 = 9.6f)
+            line(x1 = 19.0f, y1 = 14.4f, x2 = 21.8f, y2 = 14.4f)
         }
         LensKind.TELEPHOTO -> {
-            // 长而窄的镜筒 + 多组镜片，视场角最窄
-            rect(left = 1.6f, top = 9.2f, width = 12.8f, height = 5.6f, radius = 1.6f)
-            rect(left = 14.2f, top = 9.8f, width = 3.0f, height = 4.4f, radius = 1.4f)
-            line(x1 = 6.4f, y1 = 9.2f, x2 = 6.4f, y2 = 14.8f)
-            line(x1 = 10.2f, y1 = 9.2f, x2 = 10.2f, y2 = 14.8f)
-            line(x1 = 17.2f, y1 = 12f, x2 = 21.8f, y2 = 9.8f)
-            line(x1 = 17.2f, y1 = 12f, x2 = 21.8f, y2 = 14.2f)
-            arc(cx = 17.2f, cy = 12f, radius = 4.6f, startAngle = -22f, sweepAngle = 44f)
+            // 长焦：长而窄的镜筒 + 镜片环 + 三脚架环
+            rect(left = 0.8f, top = 9.2f, width = 19.2f, height = 5.6f, radius = 1.4f)
+            rect(left = 20.0f, top = 9.8f, width = 2.5f, height = 4.4f, radius = 1.2f)
+            line(x1 = 11.0f, y1 = 9.4f, x2 = 11.0f, y2 = 14.6f)
+            line(x1 = 12.6f, y1 = 9.4f, x2 = 12.6f, y2 = 14.6f)
+            line(x1 = 14.2f, y1 = 9.4f, x2 = 14.2f, y2 = 14.6f)
+            line(x1 = 8.0f, y1 = 14.8f, x2 = 8.0f, y2 = 18.2f)
+            line(x1 = 16.0f, y1 = 14.8f, x2 = 16.0f, y2 = 18.2f)
+            line(x1 = 7.0f, y1 = 18.2f, x2 = 17.0f, y2 = 18.2f)
+            circle(cx = 12.0f, cy = 17.0f, radius = 0.8f)
+            line(x1 = 20.0f, y1 = 10.4f, x2 = 22.5f, y2 = 10.4f)
+            line(x1 = 20.0f, y1 = 13.6f, x2 = 22.5f, y2 = 13.6f)
         }
     }
+}
+
+private fun focalAt(
+    zoomRatio: Float,
+    cameraIntrinsic: Float,
+    cameraFocalBase: Float
+): Float {
+    return cameraFocalBase * (zoomRatio / cameraIntrinsic)
+}
+
+private fun zoomForFocal(
+    focal: Float,
+    cameraIntrinsic: Float,
+    cameraFocalBase: Float
+): Float {
+    return cameraIntrinsic * (focal / cameraFocalBase)
+}
+
+private fun niceFocalStep(rawStep: Float): Float {
+    val steps = floatArrayOf(
+        0.5f, 1f, 2f, 5f, 10f, 20f, 25f, 50f, 100f, 200f, 500f, 1000f
+    )
+    return steps.firstOrNull { it >= rawStep } ?: steps.last()
 }
 
 @Composable
@@ -543,44 +524,37 @@ private fun ZoomContinuousRuler(
     zoomRatio: Float,
     minZoom: Float,
     maxZoom: Float,
-    mainCamera: CameraInfo?,
+    cameraIntrinsic: Float,
+    cameraFocalBase: Float,
     modifier: Modifier = Modifier
 ) {
     val accentColor = AccentColor
     val textMeasurer = rememberTextMeasurer()
-    val safeZoom = zoomRatio.coerceAtLeast(0.01f)
 
     Canvas(modifier = modifier.padding(horizontal = 2.dp)) {
         val width = size.width
         val height = size.height
         if (width <= 0f || height <= 0f) return@Canvas
 
-        // 常驻变焦环：保留原设计的刻度样式，只把可视倍率范围拉大，缩短刻度间距
-        val logRangePerPixel = ln(ZoomRingVisibleRatioRange.toDouble()) / width
+        val safeMin = minZoom.coerceAtLeast(0.01f)
+        val safeMax = maxZoom.coerceAtLeast(safeMin)
+        val safeZoom = zoomRatio.coerceIn(safeMin, safeMax)
+
+        val focalMin = focalAt(safeMin, cameraIntrinsic, cameraFocalBase)
+        val focalMax = focalAt(safeMax, cameraIntrinsic, cameraFocalBase)
+
+        val logMin = ln(safeMin.toDouble())
+        val logMax = ln(safeMax.toDouble())
+        val logRange = logMax - logMin
 
         fun zoomToX(z: Float): Float {
-            val safeZ = z.coerceAtLeast(0.0001f)
+            if (width <= 0f) return 0f
+            if (abs(logRange) < 1e-6) return width / 2f
             return (
-                width / 2f +
-                    ln(safeZ.toDouble() / safeZoom.toDouble()) / logRangePerPixel
+                width * (ln(z.coerceIn(safeMin, safeMax).toDouble()) - logMin) / logRange
                 ).toFloat()
         }
 
-        fun xToZoom(x: Float): Float {
-            return (
-                safeZoom.toDouble() *
-                    exp((x - width / 2f) * logRangePerPixel)
-                ).toFloat()
-        }
-
-        val minVisibleZoom = xToZoom(0f)
-        val maxVisibleZoom = xToZoom(width)
-
-        // 主刻度：原设计为底部竖线 + 顶部数字
-        val majorSteps = listOf(
-            0.5f, 0.75f, 1f, 1.5f, 2f, 2.5f, 3f, 4f, 5f,
-            6f, 8f, 10f, 12f, 15f, 20f, 30f, 50f
-        )
         val labelStyle = TextStyle(
             fontSize = 9.sp,
             fontWeight = FontWeight.Medium,
@@ -588,28 +562,36 @@ private fun ZoomContinuousRuler(
             textAlign = TextAlign.Center,
             shadow = ViewfinderTextShadow
         )
+
+        // 主刻度：只使用当前镜头真实存在的焦距，不凭空补 12mm 之类的段
+        val standardFocals = listOf(
+            10f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 35f, 40f, 50f, 70f,
+            85f, 100f, 135f, 200f, 250f, 300f, 400f, 500f, 600f, 800f
+        ).filter { it >= focalMin - 0.5f && it <= focalMax + 0.5f }
+
+        val majorFocals = buildList {
+            addAll(standardFocals)
+            if (standardFocals.none { abs(it - focalMin) < 0.5f }) add(focalMin)
+            if (standardFocals.none { abs(it - focalMax) < 0.5f }) add(focalMax)
+        }.distinct().sorted()
+
         var lastLabelRight = -2.dp.toPx()
 
-        majorSteps.forEach { step ->
-            if (
-                step < minVisibleZoom ||
-                step > maxVisibleZoom
-            ) {
-                return@forEach
-            }
-
-            val x = zoomToX(step)
+        majorFocals.forEach { focal ->
+            val z = zoomForFocal(focal, cameraIntrinsic, cameraFocalBase)
+            if (z < safeMin - 0.001f || z > safeMax + 0.001f) return@forEach
+            val x = zoomToX(z)
             if (x < 0f || x > width) return@forEach
 
             val tickHeight = 12.dp.toPx()
-            val tickWidth = 1.5.dp.toPx()
+            val tickWidth = 1.3.dp.toPx()
             drawRect(
-                color = Color.White.copy(alpha = 0.8f),
+                color = Color.White.copy(alpha = 0.85f),
                 topLeft = Offset(x - tickWidth / 2f, height - tickHeight),
                 size = Size(tickWidth, tickHeight)
             )
 
-            val label = zoomRatioToFocalLength(step, mainCamera)
+            val label = focal.roundToInt().toString()
             val textLayout = textMeasurer.measure(
                 text = label,
                 style = labelStyle,
@@ -632,18 +614,15 @@ private fun ZoomContinuousRuler(
             }
         }
 
-        // 细刻度：倍率越高越稀，避免在缩短后的间距里挤成一片
-        val minorStep = when {
-            safeZoom >= 10f -> 0.5f
-            safeZoom >= 4f -> 0.25f
-            else -> 0.1f
-        }
-        var minor = (kotlin.math.floor(minVisibleZoom / minorStep) * minorStep)
-        while (minor <= maxVisibleZoom) {
-            if (minor >= minZoom && minor <= maxZoom && minor >= 0.01f) {
-                val x = zoomToX(minor)
+        // 细刻度：按当前镜头焦距段自动选择整齐的毫米间隔
+        val minorFocalStep = niceFocalStep((focalMax - focalMin) / 20f)
+        var focal = kotlin.math.floor(focalMin / minorFocalStep) * minorFocalStep
+        while (focal <= focalMax) {
+            val z = zoomForFocal(focal, cameraIntrinsic, cameraFocalBase)
+            if (z >= safeMin - 0.001f && z <= safeMax + 0.001f) {
+                val x = zoomToX(z)
                 if (x in 0f..width) {
-                    val isMajor = majorSteps.any { abs(it - minor) < minorStep * 0.5f }
+                    val isMajor = majorFocals.any { abs(it - focal) < minorFocalStep * 0.5f }
                     if (!isMajor) {
                         val tickHeight = 6.dp.toPx()
                         val tickWidth = 1.dp.toPx()
@@ -655,11 +634,11 @@ private fun ZoomContinuousRuler(
                     }
                 }
             }
-            minor += minorStep
+            focal += minorFocalStep
         }
 
-        // 中心指示器：原设计
-        val centerX = width / 2f
+        // 当前焦距指示器：随缩放沿焦距环移动
+        val centerX = zoomToX(safeZoom)
         drawCircle(
             color = accentColor.copy(alpha = 0.2f),
             center = Offset(centerX, height - 6.dp.toPx()),
@@ -673,19 +652,10 @@ private fun ZoomContinuousRuler(
     }
 }
 
-/**
- * 变焦倍率转换为 35mm 等效焦距（不带单位）
- */
-private fun zoomRatioToFocalLength(zoomRatio: Float, mainCamera: CameraInfo?): String {
-    val baseFocalLength = mainCamera?.focalLength35mmEquivalent
-        ?.takeIf { it > 0f }
-        ?: 23f
-    return (baseFocalLength * zoomRatio).roundToInt().toString()
-}
-
-/**
- * 变焦倍率转换为 35mm 等效焦距（mm）
- */
-private fun formatFocalLengthMm(zoomRatio: Float, mainCamera: CameraInfo?): String {
-    return zoomRatioToFocalLength(zoomRatio, mainCamera) + "mm"
+private fun formatFocalLengthMm(
+    zoomRatio: Float,
+    cameraIntrinsic: Float,
+    cameraFocalBase: Float
+): String {
+    return "${focalAt(zoomRatio, cameraIntrinsic, cameraFocalBase).roundToInt()}mm"
 }

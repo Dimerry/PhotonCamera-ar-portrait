@@ -16,19 +16,19 @@ import java.util.List;
  * <p>规则：N 张照片各自成一个作品（可另配 1 段视频）；上传前本地拆动态照片/HEIC，
  * 上传成功后回填本地目标的 remoteId 并入库。</p>
  */
-final class UploadFlow {
+public final class UploadFlow {
 
     private static final String TAG = "UploadFlow";
 
     private UploadFlow() {
     }
 
-    interface Done {
+    public interface Done {
         /** 在 UI 线程回调 */
         void onDone();
     }
 
-    static void upload(Context ctx, Backend backend, List<Uri> uris, Done done) {
+    public static void upload(Context ctx, Backend backend, List<Uri> uris, Done done) {
         UploadKit.Batch batch = UploadKit.classify(ctx, uris);
         if (batch.error != null) {
             Toast.makeText(ctx, batch.error, Toast.LENGTH_SHORT).show();
