@@ -2,6 +2,17 @@ cmake_minimum_required(VERSION 3.22.1)
 project("native-tool")
 enable_language(ASM)
 
+# 不把构建机的绝对源码路径写进 .so（__FILE__ / 调试信息）：APK 里不应出现本机目录。
+add_compile_options(
+    "-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=."
+    "-ffile-prefix-map=${CMAKE_BINARY_DIR}=build"
+)
+# clang 的 OpenMP 位置字符串（;file;func;line;）不受 prefix-map 影响，
+# 只有 -g0 能让它不写绝对路径；Release 的调试信息本来就会被 strip 掉。
+if(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+    add_compile_options(-g0)
+endif()
+
 set(ADOBE_DNG_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/dcp/dng_sdk/source)
 set(ADOBE_XMP_STUB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/dcp/XMPStub/include)
 set(ULTRAHDR_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/libultrahdr)

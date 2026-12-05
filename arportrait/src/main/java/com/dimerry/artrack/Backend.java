@@ -68,20 +68,27 @@ public class Backend {
     private static final int PAGE_SIZE = 100;
     private static final int MAX_PAGES = 50;
 
+    /**
+     * 只对 ar-portrait 自己的请求放宽证书校验（兼容局域网自签 HTTPS）。
+     * 不要改回 {@code HttpsURLConnection.setDefault*}：那会把整个进程的
+     * HTTPS（更新、统计等）一起降级为信任任意证书。
+     */
+    private static final SSLContext TRUST_ALL_SSL;
+
     static {
+        SSLContext sc = null;
         try {
             TrustManager[] tm = new TrustManager[]{new X509TrustManager() {
                 @Override public void checkClientTrusted(X509Certificate[] c, String a) { }
                 @Override public void checkServerTrusted(X509Certificate[] c, String a) { }
                 @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
             }};
-            SSLContext sc = SSLContext.getInstance("TLS");
+            sc = SSLContext.getInstance("TLS");
             sc.init(null, tm, new java.security.SecureRandom());
-            HttpsURLConnection.setDefaultSSLSocketFactory(sc.getSocketFactory());
-            HttpsURLConnection.setDefaultHostnameVerifier((h, s) -> true);
         } catch (Throwable t) {
             Log.w(TAG, "trust-all init failed", t);
         }
+        TRUST_ALL_SSL = sc;
     }
 
     /** 云端一条记录 */
@@ -1727,6 +1734,11 @@ public class Backend {
 
     private HttpURLConnection open(String b, String path, String method, boolean withAuth) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(normalizeBase(b) + path).openConnection();
+        if (c instanceof HttpsURLConnection && TRUST_ALL_SSL != null) {
+            HttpsURLConnection h = (HttpsURLConnection) c;
+            h.setSSLSocketFactory(TRUST_ALL_SSL.getSocketFactory());
+            h.setHostnameVerifier((host, session) -> true);
+        }
         c.setRequestMethod(method);
         c.setConnectTimeout(CONNECT_MS);
         c.setReadTimeout(READ_MS);

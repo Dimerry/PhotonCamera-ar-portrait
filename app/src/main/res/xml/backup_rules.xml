@@ -7,6 +7,16 @@
 -->
 <full-backup-content>
     <exclude domain="file" path="ml_models/" />
+    <!-- 本机目标照片/叠加视频/云相册缓存属于个人素材，不进云备份。 -->
+    <exclude domain="file" path="targets/" />
+    <exclude domain="file" path="videos/" />
+    <exclude domain="file" path="album/" />
+    <!-- 运行日志可能含目标名/服务器地址/文件路径。 -->
+    <exclude domain="file" path="trace.txt" />
+    <exclude domain="file" path="trace.txt.old" />
+    <exclude domain="file" path="crash-last.txt" />
+    <!-- AR 云相册会话（ar_sid）、CSRF token、账号名不进云备份。 -->
+    <exclude domain="sharedpref" path="arcloud.xml" />
     <!--
    <include domain="sharedpref" path="."/>
    <exclude domain="sharedpref" path="device.xml"/>
