@@ -169,7 +169,9 @@ internal fun CloudPhotoDetailScreen(
     albumDir: File,
     onDismiss: () -> Unit,
     onDeleted: () -> Unit = {},
-    onPrint: (Backend.RemoteItem) -> Unit = {}
+    onPrint: (Backend.RemoteItem) -> Unit = {},
+    onPlayVideo: (Backend.RemoteItem) -> Unit = {},
+    onChangeVideo: (Backend.RemoteItem) -> Unit = {}
 ) {
     BackHandler(onBack = onDismiss)
     val scope = rememberCoroutineScope()
@@ -251,13 +253,54 @@ internal fun CloudPhotoDetailScreen(
                 .background(Color.Black.copy(alpha = 0.55f))
                 .navigationBarsPadding()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             val item = items.getOrNull(pagerState.currentPage)
+            val hasVideo = item?.hasVideo() == true
+
+            // 最右边删除（红字）；左侧放功能按钮
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CloudDetailAction(
+                    label = "打印",
+                    labelColor = Color.White,
+                    onClick = {
+                        val target = item ?: return@CloudDetailAction
+                        onPrint(target)
+                    }
+                )
+                if (hasVideo) {
+                    CloudDetailAction(
+                        label = "播放视频",
+                        labelColor = Color.White,
+                        onClick = {
+                            val target = item ?: return@CloudDetailAction
+                            onPlayVideo(target)
+                        }
+                    )
+                    CloudDetailAction(
+                        label = "更换视频",
+                        labelColor = Color.White,
+                        onClick = {
+                            val target = item ?: return@CloudDetailAction
+                            onChangeVideo(target)
+                        }
+                    )
+                } else {
+                    CloudDetailAction(
+                        label = "上传视频",
+                        labelColor = Color.White,
+                        onClick = {
+                            val target = item ?: return@CloudDetailAction
+                            onChangeVideo(target)
+                        }
+                    )
+                }
+            }
+
             CloudDetailAction(
-                icon = Icons.Default.Check, // placeholder not used; use text buttons below
                 label = stringResource(R.string.delete),
+                labelColor = Color(0xFFFF6B6B),
                 onClick = {
                     val target = item ?: return@CloudDetailAction
                     scope.launch {
@@ -274,52 +317,23 @@ internal fun CloudPhotoDetailScreen(
                     }
                 }
             )
-            CloudDetailAction(
-                icon = Icons.Default.Check,
-                label = "打印",
-                onClick = {
-                    val target = item ?: return@CloudDetailAction
-                    onPrint(target)
-                }
-            )
-            CloudDetailAction(
-                icon = Icons.Default.Check,
-                label = "保存",
-                onClick = {
-                    val target = item ?: return@CloudDetailAction
-                    scope.launch {
-                        val ok = withContext(Dispatchers.IO) {
-                            try {
-                                val src = ensureCloudImageFile(backend, albumDir, target) ?: return@withContext false
-                                val pictures = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES)
-                                val outDir = File(pictures, "PhotonCamera")
-                                outDir.mkdirs()
-                                val out = File(outDir, (target.displayName().ifBlank { target.id }) + ".jpg")
-                                src.copyTo(out, overwrite = true)
-                                true
-                            } catch (_: Throwable) { false }
-                        }
-                        Toast.makeText(context, if (ok) "已保存到相册" else "保存失败", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            )
         }
     }
 }
 
 @Composable
 private fun CloudDetailAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    labelColor: Color = Color.White,
     onClick: () -> Unit
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Text(text = label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(text = label, color = labelColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -331,14 +345,31 @@ private fun CloudFullPreview(
     modifier: Modifier = Modifier
 ) {
     var file by remember(item.id, item.imageName) { mutableStateOf<File?>(null) }
+    var thumb by remember(item.id, item.imageName) { mutableStateOf<File?>(null) }
     var loading by remember(item.id, item.imageName) { mutableStateOf(true) }
     LaunchedEffect(item.id, item.imageName) {
         loading = true
+        thumb = withContext(Dispatchers.IO) {
+            val t = File(albumDir, "th_${item.id}.jpg")
+            if (t.exists() && t.length() > 0) t else null
+        }
         file = withContext(Dispatchers.IO) { ensureCloudImageFile(backend, albumDir, item) }
+        if (file == null) {
+            // 尝试用缩略图
+            val t = withContext(Dispatchers.IO) {
+                val tf = File(albumDir, "th_${item.id}.jpg")
+                if (tf.exists() && tf.length() > 0) tf else {
+                    loadCloudThumb(backend, albumDir, item)
+                    val tf2 = File(albumDir, "th_${item.id}.jpg")
+                    if (tf2.exists() && tf2.length() > 0) tf2 else null
+                }
+            }
+            thumb = t
+        }
         loading = false
     }
     Box(modifier = modifier.background(Color(0xFF111111)), contentAlignment = Alignment.Center) {
-        val local = file
+        val local = file ?: thumb
         if (local != null && local.exists()) {
             AsyncImage(
                 model = local,
@@ -349,7 +380,6 @@ private fun CloudFullPreview(
         } else if (loading) {
             CircularProgressIndicator(color = AccentColor)
         } else {
-            // fallback to thumb
             CloudThumb(item = item, backend = backend, albumDir = albumDir, modifier = Modifier.fillMaxSize())
         }
     }
@@ -427,11 +457,16 @@ private fun ensureCloudImageFile(
     if (name.isEmpty() || "null".equals(name, ignoreCase = true)) return null
     val full = File(albumDir, "b_${item.id}.jpg")
     if (full.exists() && full.length() > 0) return full
-    if (backend.downloadFresh("/f/$name", full) <= 0) {
+    val path = if (name.startsWith("/")) name else "/f/$name"
+    if (backend.downloadFresh(path, full) <= 0) {
         full.delete()
-        return null
+        // 兜底：尝试普通下载
+        if (backend.download(path, full) <= 0) {
+            full.delete()
+            return null
+        }
     }
-    return full
+    return if (full.exists() && full.length() > 0) full else null
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -446,11 +481,10 @@ internal fun CloudPrintPreviewDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var paper by remember(mode) { mutableStateOf("6") }
+    var paper by remember(mode) { mutableStateOf("4x6") }
     var marginMm by remember(mode) { mutableIntStateOf(0) }
     var idSize by remember(mode) { mutableStateOf("1") }
     var copies by remember(mode) { mutableIntStateOf(1) }
-    var note by remember(mode) { mutableStateOf("") }
     var borderCustom by remember(mode) { mutableStateOf(false) }
     var borderText by remember(mode) { mutableStateOf("") }
     var borderFont by remember(mode) { mutableStateOf("sans") }
@@ -498,23 +532,65 @@ internal fun CloudPrintPreviewDialog(
                     Text(
                         text = when (mode) {
                             "idphoto" -> "4×6 · 300dpi"
-                            "sheet" -> "${paper}寸相纸 · 拼版"
-                            else -> "${paper}寸相纸"
+                            "sheet" -> "${paperLabel(paper)} · 拼版"
+                            else -> paperLabel(paper)
                         },
                         color = Color.White.copy(alpha = 0.6f),
                         fontSize = 12.sp
                     )
                 }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // 预览（放在纸张选项上面）
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(320.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF111111)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val l = layout
+                    when {
+                        loading && l == null -> CircularProgressIndicator(color = AccentColor)
+                        l != null && l.slots.isNotEmpty() -> {
+                            PrintLayoutPreview(layout = l, items = items, backend = backend, albumDir = albumDir)
+                        }
+                        else -> {
+                            if (items.size == 1) {
+                                CloudFullPreview(item = items.first(), backend = backend, albumDir = albumDir, modifier = Modifier.fillMaxSize())
+                            } else {
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(3),
+                                    modifier = Modifier.fillMaxSize().padding(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    itemsIndexed(items) { _, item ->
+                                        CloudThumb(item = item, backend = backend, albumDir = albumDir, modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(4.dp)))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (error != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(error ?: "", color = Color(0xFFFFB4A9), fontSize = 12.sp)
+                }
+
                 Spacer(modifier = Modifier.height(12.dp))
 
                 // 纸张
                 Text("纸张", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
                 Spacer(modifier = Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OptionChip("6寸", selected = paper == "6") { paper = "6" }
-                    OptionChip("5寸", selected = paper == "5") { paper = "5" }
-                    OptionChip("4寸", selected = paper == "4") { paper = "4" }
-                    OptionChip("3寸", selected = paper == "3") { paper = "3" }
+                    OptionChip("4×6", selected = paper == "4x6") { paper = "4x6" }
+                    OptionChip("5×7", selected = paper == "5x7") { paper = "5x7" }
+                    OptionChip("A4", selected = paper == "a4") { paper = "a4" }
+                    OptionChip("A5", selected = paper == "a5") { paper = "a5" }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
@@ -590,55 +666,6 @@ internal fun CloudPrintPreviewDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-                androidx.compose.material3.OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("备注（可选）") }
-                )
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(320.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF111111)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val l = layout
-                    when {
-                        loading -> CircularProgressIndicator(color = AccentColor)
-                        l != null && l.slots.isNotEmpty() -> {
-                            PrintLayoutPreview(layout = l, items = items, backend = backend, albumDir = albumDir)
-                        }
-                        else -> {
-                            if (items.size == 1) {
-                                CloudFullPreview(item = items.first(), backend = backend, albumDir = albumDir, modifier = Modifier.fillMaxSize())
-                            } else {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(3),
-                                    modifier = Modifier.fillMaxSize().padding(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    itemsIndexed(items) { _, item ->
-                                        CloudThumb(item = item, backend = backend, albumDir = albumDir, modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(4.dp)))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (error != null) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(error ?: "", color = Color(0xFFFFB4A9), fontSize = 12.sp)
-                }
-
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     androidx.compose.material3.TextButton(onClick = onDismiss) {
@@ -653,11 +680,11 @@ internal fun CloudPrintPreviewDialog(
                                 val err = withContext(Dispatchers.IO) {
                                     if (mode == "photo") {
                                         val errors = itemIds.mapNotNull { id ->
-                                            backend.requestPrint(id, note)
+                                            backend.requestPrint(id, "")
                                         }
                                         if (errors.isEmpty()) null else errors.first()
                                     } else {
-                                        backend.submitPrintJob(mode, itemIds, paper, idSize, marginMm, copies, note, borderCustom, borderText, borderFont, borderSize)
+                                        backend.submitPrintJob(mode, itemIds, paper, idSize, marginMm, copies, "", borderCustom, borderText, borderFont, borderSize)
                                     }
                                 }
                                 submitting = false
@@ -677,6 +704,15 @@ internal fun CloudPrintPreviewDialog(
             }
         }
     }
+}
+
+private fun paperLabel(p: String): String = when (p.lowercase()) {
+    "4x6" -> "4×6"
+    "5x7" -> "5×7"
+    "a4" -> "A4"
+    "a5" -> "A5"
+    "a6" -> "A6"
+    else -> p
 }
 
 @Composable

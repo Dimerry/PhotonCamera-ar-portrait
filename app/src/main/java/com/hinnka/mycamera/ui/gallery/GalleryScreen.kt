@@ -11,6 +11,7 @@ import com.hinnka.mycamera.utils.PLog
 import android.graphics.Rect
 import android.graphics.Bitmap
 import android.widget.Toast
+import java.io.File
 import android.view.LayoutInflater
 import android.widget.ImageView
 import android.widget.CheckBox
@@ -373,6 +374,76 @@ fun GalleryScreen(
                 if (fail == 0) "已提交 ${ok} 张打印申请" else "已提交 ${ok} 张，失败 ${fail}${firstErr?.let { "（$it）" } ?: ""}",
                 Toast.LENGTH_LONG
             ).show()
+        }
+    }
+
+    var cloudVideoTarget by remember { mutableStateOf<com.dimerry.artrack.Backend.RemoteItem?>(null) }
+    val cloudVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        val target = cloudVideoTarget
+        cloudVideoTarget = null
+        if (uri == null || target == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            Toast.makeText(context, "正在上传视频…", Toast.LENGTH_SHORT).show()
+            val err = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val display = com.dimerry.artrack.UploadKit.displayName(context, uri)
+                val src = com.dimerry.artrack.UploadKit.copyToCache(context, uri, display)
+                    ?: return@withContext "读取视频失败"
+                val mime = com.dimerry.artrack.UploadKit.mimeOf(display)?.takeIf { it.startsWith("video/") } ?: "video/mp4"
+                val result = try { cloudBackend.attachVideo(target.id, src, mime) } catch (t: Throwable) { t.message ?: "上传失败" }
+                src.delete()
+                result
+            }
+            if (err != null) {
+                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(context, "视频已上传，服务端转码中", Toast.LENGTH_SHORT).show()
+                refreshCloud(false)
+            }
+        }
+    }
+
+    fun playCloudVideo(item: com.dimerry.artrack.Backend.RemoteItem) {
+        if (!item.videoReady()) {
+            Toast.makeText(context, "视频转码中或未上传", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Toast.makeText(context, "正在准备视频…", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            val file = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val dir = File(context.filesDir, "ar_album").apply { mkdirs() }
+                val v = File(dir, "v_${item.id}.mp4")
+                val mark = File(dir, "v_${item.id}.server")
+                val markName = if (mark.exists()) mark.readText().trim() else ""
+                if (v.exists() && v.length() > 0 && item.videoName == markName) return@withContext v
+                v.delete(); mark.delete()
+                val name = item.videoName ?: return@withContext null
+                val path = if (name.startsWith("/")) name else "/f/$name"
+                val n = cloudBackend.download(path, v, null)
+                if (n > 0) {
+                    mark.writeText(item.videoName ?: "")
+                    v
+                } else {
+                    v.delete()
+                    null
+                }
+            }
+            if (file == null) {
+                Toast.makeText(context, "视频下载失败（服务端可能还在转码）", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val player = android.content.Intent(context, com.dimerry.artrack.VideoPlayerActivity::class.java)
+            player.putExtra(com.dimerry.artrack.VideoPlayerActivity.EXTRA_PATH, file.absolutePath)
+            try {
+                context.startActivity(player)
+            } catch (_: Throwable) {
+                try {
+                    com.dimerry.artrack.VideoPlayerOverlay.show(context as android.app.Activity, file)
+                } catch (t: Throwable) {
+                    Toast.makeText(context, "视频播放器打开失败", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -1036,6 +1107,11 @@ fun GalleryScreen(
             onPrint = { item ->
                 cloudSelected = setOf(item.id)
                 cloudPrintMode = "photo"
+            },
+            onPlayVideo = { item -> playCloudVideo(item) },
+            onChangeVideo = { item ->
+                cloudVideoTarget = item
+                cloudVideoLauncher.launch("video/*")
             }
         )
     }

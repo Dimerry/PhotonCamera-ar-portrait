@@ -64,7 +64,7 @@ private val ZoomBarTrackHeight = 32.dp
 private val ZoomBarReadoutHeight = 18.dp
 private val LensSelectorWidth = 90.dp
 private const val ZoomDragSensitivity = 0.0045f
-private const val ZoomRingVisibleRatioRange = 3.2f
+private const val ZoomRingVisibleRatioRange = 2.6f
 
 private enum class LensKind {
     ULTRA_WIDE,
