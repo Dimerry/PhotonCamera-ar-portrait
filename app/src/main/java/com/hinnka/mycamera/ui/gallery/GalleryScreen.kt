@@ -569,7 +569,7 @@ fun GalleryScreen(
                                                 tint = Color.White
                                             )
                                         }
-                                        IconButton(onClick = { cloudPrintMode = "photo" }, enabled = cloudSelected.isNotEmpty()) {
+                                        IconButton(onClick = { cloudPrintMode = "photo" }, enabled = cloudSelected.size == 1) {
                                             Icon(imageVector = AppIcons.Print, contentDescription = "打印", tint = Color.White)
                                         }
                                         IconButton(onClick = { cloudPrintMode = "idphoto" }, enabled = cloudSelected.isNotEmpty()) {
@@ -1104,6 +1104,7 @@ fun GalleryScreen(
             albumDir = cloudAlbumDir,
             onDismiss = { cloudDetailIndex = null },
             onDeleted = { refreshCloud() },
+            onChanged = { refreshCloud(false) },
             onPrint = { item ->
                 cloudSelected = setOf(item.id)
                 cloudPrintMode = "photo"

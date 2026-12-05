@@ -4,11 +4,14 @@ import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -24,6 +27,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.mutableIntStateOf
@@ -35,6 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
@@ -43,6 +50,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -55,6 +63,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.abs
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -169,6 +178,7 @@ internal fun CloudPhotoDetailScreen(
     albumDir: File,
     onDismiss: () -> Unit,
     onDeleted: () -> Unit = {},
+    onChanged: () -> Unit = {},
     onPrint: (Backend.RemoteItem) -> Unit = {},
     onPlayVideo: (Backend.RemoteItem) -> Unit = {},
     onChangeVideo: (Backend.RemoteItem) -> Unit = {}
@@ -180,6 +190,62 @@ internal fun CloudPhotoDetailScreen(
         pageCount = { items.size }
     )
     val context = LocalContext.current
+    var downloading by remember { mutableStateOf<String?>(null) }
+    var renameTarget by remember { mutableStateOf<Backend.RemoteItem?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var renameBusy by remember { mutableStateOf(false) }
+    var shareBusy by remember { mutableStateOf(false) }
+    var shareUrl by remember { mutableStateOf<String?>(null) }
+
+    fun savePhoto(target: Backend.RemoteItem) {
+        if (downloading != null) return
+        downloading = "photo"
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val src = ensureCloudImageFile(backend, albumDir, target) ?: return@withContext false
+                CloudMediaExport.save(context, src, target.displayName(), false)
+            }
+            downloading = null
+            Toast.makeText(
+                context,
+                if (ok) "照片已保存到系统相册" else "保存照片失败",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    fun saveVideo(target: Backend.RemoteItem) {
+        if (downloading != null) return
+        downloading = "video"
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                val src = ensureCloudVideoFile(backend, albumDir, target) ?: return@withContext false
+                CloudMediaExport.save(context, src, target.displayName(), true)
+            }
+            downloading = null
+            Toast.makeText(
+                context,
+                if (ok) "视频已保存到系统相册" else "保存视频失败（服务端可能还在转码）",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    fun startShare(target: Backend.RemoteItem) {
+        if (shareBusy) return
+        shareBusy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { backend.createShare(target.id) }.getOrNull()
+            }
+            shareBusy = false
+            if (result == null) {
+                Toast.makeText(context, "生成分享链接失败", Toast.LENGTH_LONG).show()
+            } else {
+                shareUrl = result.url
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -245,95 +311,307 @@ internal fun CloudPhotoDetailScreen(
             )
         }
 
-        // bottom actions
-        Row(
+        // bottom info + actions
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.55f))
+                .background(Color.Black.copy(alpha = 0.60f))
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             val item = items.getOrNull(pagerState.currentPage)
             val hasVideo = item?.hasVideo() == true
-
-            // 最右边删除（红字）；左侧放功能按钮
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CloudDetailAction(
-                    label = "打印",
-                    labelColor = Color.White,
-                    onClick = {
-                        val target = item ?: return@CloudDetailAction
-                        onPrint(target)
-                    }
-                )
-                if (hasVideo) {
-                    CloudDetailAction(
-                        label = "播放视频",
-                        labelColor = Color.White,
-                        onClick = {
-                            val target = item ?: return@CloudDetailAction
-                            onPlayVideo(target)
-                        }
-                    )
-                    CloudDetailAction(
-                        label = "更换视频",
-                        labelColor = Color.White,
-                        onClick = {
-                            val target = item ?: return@CloudDetailAction
-                            onChangeVideo(target)
-                        }
-                    )
-                } else {
-                    CloudDetailAction(
-                        label = "上传视频",
-                        labelColor = Color.White,
-                        onClick = {
-                            val target = item ?: return@CloudDetailAction
-                            onChangeVideo(target)
-                        }
-                    )
-                }
+            if (item != null) {
+                CloudDetailInfo(item)
             }
 
-            CloudDetailAction(
-                label = stringResource(R.string.delete),
-                labelColor = Color(0xFFFF6B6B),
-                onClick = {
-                    val target = item ?: return@CloudDetailAction
-                    scope.launch {
-                        val err = withContext(Dispatchers.IO) {
-                            try { backend.deleteItem(target.id) } catch (t: Throwable) { t.message ?: "error" }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CloudDetailAction(
+                        label = "打印",
+                        onClick = {
+                            val target = item ?: return@CloudDetailAction
+                            onPrint(target)
                         }
-                        if (err != null) {
-                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                        } else {
-                            Toast.makeText(context, R.string.delete, Toast.LENGTH_SHORT).show()
-                            onDeleted()
-                            onDismiss()
+                    )
+                    CloudDetailAction(
+                        label = if (downloading == "photo") "下载中…" else "下载照片",
+                        enabled = downloading == null,
+                        onClick = {
+                            val target = item ?: return@CloudDetailAction
+                            savePhoto(target)
                         }
+                    )
+                    if (hasVideo) {
+                        CloudDetailAction(
+                            label = if (downloading == "video") "下载中…" else "下载视频",
+                            enabled = downloading == null,
+                            onClick = {
+                                val target = item ?: return@CloudDetailAction
+                                saveVideo(target)
+                            }
+                        )
+                    }
+                    CloudDetailAction(
+                        label = "重命名",
+                        onClick = {
+                            val target = item ?: return@CloudDetailAction
+                            renameTarget = target
+                            renameText = target.title.ifBlank { target.displayName() }
+                        }
+                    )
+                    CloudDetailAction(
+                        label = if (shareBusy) "生成中…" else "分享",
+                        enabled = !shareBusy,
+                        onClick = {
+                            val target = item ?: return@CloudDetailAction
+                            startShare(target)
+                        }
+                    )
+                    if (hasVideo) {
+                        CloudDetailAction(
+                            label = "播放视频",
+                            onClick = {
+                                val target = item ?: return@CloudDetailAction
+                                onPlayVideo(target)
+                            }
+                        )
+                        CloudDetailAction(
+                            label = "更换视频",
+                            onClick = {
+                                val target = item ?: return@CloudDetailAction
+                                onChangeVideo(target)
+                            }
+                        )
+                    } else {
+                        CloudDetailAction(
+                            label = "上传视频",
+                            onClick = {
+                                val target = item ?: return@CloudDetailAction
+                                onChangeVideo(target)
+                            }
+                        )
                     }
                 }
-            )
+
+                CloudDetailAction(
+                    label = "移入回收站",
+                    labelColor = Color(0xFFFF6B6B),
+                    onClick = {
+                        val target = item ?: return@CloudDetailAction
+                        scope.launch {
+                            val err = withContext(Dispatchers.IO) {
+                                try { backend.deleteItem(target.id) } catch (t: Throwable) { t.message ?: "error" }
+                            }
+                            if (err != null) {
+                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                            } else {
+                                Toast.makeText(context, "已移入回收站", Toast.LENGTH_SHORT).show()
+                                onDeleted()
+                                onDismiss()
+                            }
+                        }
+                    }
+                )
+            }
         }
     }
+
+    val target = renameTarget
+    if (target != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { if (!renameBusy) renameTarget = null },
+            title = { Text("重命名作品") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { if (it.length <= 120) renameText = it },
+                    singleLine = true,
+                    label = { Text("新的作品名称") }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !renameBusy && renameText.isNotBlank(),
+                    onClick = {
+                        renameBusy = true
+                        scope.launch {
+                            val err = withContext(Dispatchers.IO) {
+                                try { backend.renameItem(target.id, renameText) } catch (t: Throwable) {
+                                    t.message ?: "重命名失败"
+                                }
+                            }
+                            renameBusy = false
+                            if (err != null) {
+                                Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                            } else {
+                                renameTarget = null
+                                Toast.makeText(context, "已重命名", Toast.LENGTH_SHORT).show()
+                                onChanged()
+                            }
+                        }
+                    }
+                ) { Text(if (renameBusy) "保存中…" else "保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) { Text("取消") }
+            },
+            containerColor = Color(0xFF2D2D2D),
+            titleContentColor = Color.White,
+            textContentColor = Color.White
+        )
+    }
+
+    val url = shareUrl
+    if (url != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { shareUrl = null },
+            title = { Text("分享链接") },
+            text = {
+                Column {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        Text(url, color = Color.White, fontSize = 13.sp)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text("7 天内有效，不限访问次数；对方打开后可查看照片和视频。", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                            as android.content.ClipboardManager
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("分享链接", url))
+                    Toast.makeText(context, "链接已复制", Toast.LENGTH_SHORT).show()
+                    shareUrl = null
+                }) { Text("复制链接") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_TEXT, url)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(send, "分享链接"))
+                        shareUrl = null
+                    }) { Text("系统分享") }
+                    TextButton(onClick = { shareUrl = null }) { Text("关闭") }
+                }
+            },
+            containerColor = Color(0xFF2D2D2D),
+            titleContentColor = Color.White,
+            textContentColor = Color.White
+        )
+    }
+}
+
+@Composable
+private fun CloudDetailInfo(item: Backend.RemoteItem) {
+    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)) {
+        val parts = mutableListOf<String>()
+        formatCloudDate(item.createdAt)?.let { parts.add(it) }
+        if (item.sizeBytes > 0) parts.add(formatCloudBytes(item.sizeBytes))
+        if (item.width > 0 && item.height > 0) parts.add("${item.width}×${item.height}")
+        if (parts.isNotEmpty()) {
+            Text(
+                text = parts.joinToString(" · "),
+                color = Color.White.copy(alpha = 0.70f),
+                fontSize = 12.sp
+            )
+        }
+        if (item.note.isNotBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = item.note,
+                color = Color.White.copy(alpha = 0.70f),
+                fontSize = 12.sp,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        val status = item.status.lowercase()
+        if (status == "processing") {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text("视频处理中…", color = Color(0xFFFFCC80), fontSize = 11.sp)
+        } else if (status == "failed") {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text("视频处理失败", color = Color(0xFFFFB4A9), fontSize = 11.sp)
+        }
+    }
+}
+
+private fun formatCloudDate(raw: String?): String? {
+    val text = raw?.trim().orEmpty()
+    if (text.isEmpty()) return null
+    return runCatching {
+        java.time.OffsetDateTime.parse(text)
+            .atZoneSameInstant(java.time.ZoneId.systemDefault())
+            .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+    }.getOrElse {
+        text.take(16).replace('T', ' ')
+    }
+}
+
+private fun formatCloudBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val units = arrayOf("KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var unit = -1
+    while (value >= 1024.0 && unit < units.size - 1) {
+        value /= 1024.0
+        unit++
+    }
+    return String.format(java.util.Locale.US, "%.1f %s", value, units[unit])
+}
+
+private fun ensureCloudVideoFile(
+    backend: Backend,
+    albumDir: File,
+    item: Backend.RemoteItem
+): File? {
+    val name = item.videoName ?: return null
+    if (name.isEmpty() || "null".equals(name, ignoreCase = true)) return null
+    val ext = name.substringAfterLast('.', "mp4").lowercase()
+        .takeIf { it.matches(Regex("[a-z0-9]{1,5}")) } ?: "mp4"
+    val out = File(albumDir, "v_${item.id}.$ext")
+    if (out.exists() && out.length() > 0) return out
+    val path = if (name.startsWith("/")) name else "/f/$name"
+    if (backend.download(path, out) <= 0) {
+        out.delete()
+        return null
+    }
+    return if (out.exists() && out.length() > 0) out else null
 }
 
 @Composable
 private fun CloudDetailAction(
     label: String,
     labelColor: Color = Color.White,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        Text(text = label, color = labelColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Text(
+            text = label,
+            color = if (enabled) labelColor else labelColor.copy(alpha = 0.38f),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium
+        )
     }
 }
 
@@ -487,28 +765,98 @@ internal fun CloudPrintPreviewDialog(
     var copies by remember(mode) { mutableIntStateOf(1) }
     var borderCustom by remember(mode) { mutableStateOf(false) }
     var borderText by remember(mode) { mutableStateOf("") }
-    var borderFont by remember(mode) { mutableStateOf("sans") }
-    var borderSize by remember(mode) { mutableIntStateOf(100) }
+    var borderFont by remember(mode) { mutableStateOf("genyo") }
+    var borderSize by remember(mode) { mutableIntStateOf(12) }
     var layout by remember { mutableStateOf<Backend.PrintLayout?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var layoutError by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
 
+    // 打印机 / 能力 / 打印默认值
+    var printers by remember { mutableStateOf<List<Backend.Printer>>(emptyList()) }
+    var printerId by remember(mode) { mutableStateOf<String?>(null) }
+    var caps by remember { mutableStateOf<Backend.PrinterCaps?>(null) }
+    var quality by remember(mode) { mutableStateOf("high") }
+    var colorMode by remember(mode) { mutableStateOf("color") }
+    var mediaType by remember(mode) { mutableStateOf("photo") }
+    var appliedDefaults by remember(mode) { mutableStateOf(false) }
+
     val itemIds = remember(items, mode) { items.map { it.id } }
+    // 每张源照片一份微调；同一张照片的多个副本共用（与 Web 一致）。
+    var transforms by remember(mode, itemIds) {
+        mutableStateOf(List(itemIds.size) { Backend.PhotoTransform() })
+    }
+    var activeIndex by remember(mode) { mutableIntStateOf(0) }
+    val activeTransform = transforms.getOrNull(activeIndex) ?: Backend.PhotoTransform()
+
+    val idphotoMax = when (idSize) {
+        "2" -> 8
+        "mixed" -> 3
+        else -> 12
+    }
+    val tooMany = when (mode) {
+        "idphoto" -> items.size > idphotoMax
+        "sheet" -> items.size > 9
+        "photo" -> items.size != 1
+        else -> false
+    }
+    val tooManyText = when {
+        mode == "photo" -> "单张打印只能选择 1 张照片"
+        mode == "sheet" -> "拼版打印最多选择 9 张照片"
+        mode == "idphoto" -> "已选 ${items.size} 张，超过当前模板的 $idphotoMax 个位置"
+        else -> ""
+    }
     val title = when (mode) {
         "idphoto" -> "证件照打印"
         "sheet" -> "拼版打印"
         else -> "单张打印预览"
     }
 
+    LaunchedEffect(mode) {
+        val defaults = withContext(Dispatchers.IO) {
+            runCatching { backend.printDefaults() }.getOrNull()
+        }
+        if (defaults != null && !appliedDefaults) {
+            appliedDefaults = true
+            paper = defaults.paper
+            marginMm = defaults.marginMm
+            quality = defaults.quality
+            colorMode = defaults.colorMode
+            mediaType = defaults.mediaType
+        }
+        printers = withContext(Dispatchers.IO) {
+            runCatching { backend.printers() }.getOrDefault(emptyList())
+        }
+    }
+
+    val effectivePrinterId = printerId
+        ?: printers.firstOrNull { it.isDefault }?.id
+        ?: printers.firstOrNull()?.id
+    LaunchedEffect(effectivePrinterId) {
+        if (effectivePrinterId == null) {
+            caps = null
+            return@LaunchedEffect
+        }
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching { backend.printerCaps(effectivePrinterId) }.getOrNull()
+        }
+        caps = loaded
+        if (loaded != null) {
+            if (loaded.quality.isNotEmpty() && loaded.quality.none { it == quality }) quality = loaded.quality.first()
+            if (loaded.colorModes.isNotEmpty() && loaded.colorModes.none { it == colorMode }) colorMode = loaded.colorModes.first()
+            if (loaded.mediaTypes.isNotEmpty() && loaded.mediaTypes.none { it.value == mediaType }) mediaType = loaded.mediaTypes.first().value
+        }
+    }
+
     suspend fun loadLayout() {
         loading = true
-        error = null
+        layoutError = null
         val result = withContext(Dispatchers.IO) {
             try {
                 backend.fetchPrintLayout(mode, itemIds, paper, idSize, marginMm, borderCustom, borderText, borderFont, borderSize)
             } catch (t: Throwable) {
-                error = t.message ?: "加载失败"
+                layoutError = t.message ?: "加载失败"
                 null
             }
         }
@@ -546,7 +894,7 @@ internal fun CloudPrintPreviewDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(320.dp)
+                        .height(300.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF111111)),
                     contentAlignment = Alignment.Center
@@ -560,7 +908,23 @@ internal fun CloudPrintPreviewDialog(
                                 items = items,
                                 backend = backend,
                                 albumDir = albumDir,
-                                fill = mode == "idphoto" || marginMm < 0
+                                fill = mode == "idphoto" || marginMm < 0,
+                                transforms = transforms,
+                                activeIndex = activeIndex,
+                                borderText = if (mode == "photo" && borderCustom) borderText else "",
+                                borderSizePt = borderSize,
+                                onSelect = { index ->
+                                    if (index in items.indices) activeIndex = index
+                                },
+                                onGesture = { zoom, dx, dy ->
+                                    if (activeIndex in transforms.indices) {
+                                        val t = transforms[activeIndex].copy()
+                                        t.scale = (t.scale * zoom).coerceIn(0.5f, 2.5f)
+                                        t.x = (t.x + dx).coerceIn(-1f, 1f)
+                                        t.y = (t.y + dy).coerceIn(-1f, 1f)
+                                        transforms = transforms.toMutableList().also { it[activeIndex] = t }
+                                    }
+                                }
                             )
                         }
                         else -> {
@@ -582,6 +946,14 @@ internal fun CloudPrintPreviewDialog(
                     }
                 }
 
+                if (layoutError != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(layoutError ?: "", color = Color(0xFFFFB4A9), fontSize = 12.sp)
+                }
+                if (tooMany) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(tooManyText, color = Color(0xFFFFB4A9), fontSize = 12.sp)
+                }
                 if (error != null) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(error ?: "", color = Color(0xFFFFB4A9), fontSize = 12.sp)
@@ -589,20 +961,41 @@ internal fun CloudPrintPreviewDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // 纸张
-                Text("纸张", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OptionChip("4×6", selected = paper == "4x6") { paper = "4x6" }
-                    OptionChip("5×7", selected = paper == "5x7") { paper = "5x7" }
-                    OptionChip("A4", selected = paper == "a4") { paper = "a4" }
-                    OptionChip("A5", selected = paper == "a5") { paper = "a5" }
+                // 打印机
+                SectionLabel("打印机")
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OptionChip("跟随默认", selected = printerId == null) { printerId = null }
+                    printers.forEach { p ->
+                        OptionChip(p.label(), selected = printerId == p.id) { printerId = p.id }
+                    }
+                }
+                if (printers.isEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("未发现打印机，将使用服务端默认打印机", color = Color.White.copy(alpha = 0.45f), fontSize = 11.sp)
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
                 if (mode == "idphoto") {
-                    Text("证件照规格", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Text("纸张：4×6（证件照固定）", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
+                } else {
+                    SectionLabel("纸张")
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OptionChip("4×6", selected = paper == "4x6") { paper = "4x6" }
+                        OptionChip("5×7", selected = paper == "5x7") { paper = "5x7" }
+                        OptionChip("A4", selected = paper == "a4") { paper = "a4" }
+                        OptionChip("A5", selected = paper == "a5") { paper = "a5" }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                if (mode == "idphoto") {
+                    SectionLabel("证件照规格")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OptionChip("1寸", selected = idSize == "1") { idSize = "1" }
                         OptionChip("2寸", selected = idSize == "2") { idSize = "2" }
@@ -611,20 +1004,39 @@ internal fun CloudPrintPreviewDialog(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = when (idSize) {
-                            "2" -> "模板：2寸 8张（4×2）"
-                            "mixed" -> "模板：2寸 3张 + 1寸 8张"
-                            else -> "模板：1寸 12张（3×4）"
+                            "2" -> "模板：2寸 8张（4×2）；最多选 8 张照片"
+                            "mixed" -> "模板：2寸 3张 + 1寸 8张；最多选 3 张照片"
+                            else -> "模板：1寸 12张（3×4）；最多选 12 张照片"
                         },
                         color = Color.White.copy(alpha = 0.55f),
                         fontSize = 12.sp
                     )
                 } else {
-                    Text("边距", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OptionChip("无边距", selected = marginMm == 0) { marginMm = 0 }
-                        OptionChip("3mm", selected = marginMm == 3) { marginMm = 3 }
-                        OptionChip("铺满", selected = marginMm == -1) { marginMm = -1 }
+                    SectionLabel("边距")
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OptionChip("无边距", selected = marginMm == 0 && !borderCustom) {
+                            borderCustom = false
+                            marginMm = 0
+                        }
+                        OptionChip("3mm", selected = marginMm == 3 && !borderCustom) {
+                            borderCustom = false
+                            marginMm = 3
+                        }
+                        OptionChip("铺满", selected = marginMm == -1 && !borderCustom) {
+                            borderCustom = false
+                            marginMm = -1
+                        }
+                        if (mode == "photo") {
+                            OptionChip("自定义边框", selected = borderCustom) {
+                                borderCustom = true
+                                marginMm = 3
+                                if (borderText.isBlank()) borderText = items.firstOrNull()?.displayName() ?: ""
+                                borderSize = 12
+                            }
+                        }
                     }
                 }
 
@@ -633,78 +1045,210 @@ internal fun CloudPrintPreviewDialog(
                     Text("份数", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
                     OptionChip("-", selected = false) { if (copies > 1) copies-- }
                     Text("$copies", color = Color.White, fontSize = 14.sp)
-                    OptionChip("+", selected = false) { if (copies < 99) copies++ }
+                    OptionChip("+", selected = false) { if (copies < 20) copies++ }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("共 ${items.size} 张", color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp)
+                    Text("共 ${items.size} 张 · 每张相纸排版相同", color = Color.White.copy(alpha = 0.55f), fontSize = 11.sp)
                 }
 
-                if (mode != "idphoto") {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("边框文字", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        androidx.compose.material3.Switch(
-                            checked = borderCustom,
-                            onCheckedChange = { borderCustom = it }
+                val c = caps
+                if (c != null && c.available) {
+                    if (c.quality.size > 1) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SectionLabel("打印质量")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            c.quality.forEach { q ->
+                                OptionChip(qualityLabel(q), selected = quality == q) { quality = q }
+                            }
+                        }
+                    }
+                    if (c.colorModes.size > 1) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SectionLabel("颜色")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            c.colorModes.forEach { cm ->
+                                OptionChip(if (cm == "monochrome") "黑白" else "彩色", selected = colorMode == cm) { colorMode = cm }
+                            }
+                        }
+                    }
+                    if (c.mediaTypes.size > 1) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        SectionLabel("纸张类型")
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            c.mediaTypes.forEach { mt ->
+                                OptionChip(mt.label, selected = mediaType == mt.value) { mediaType = mt.value }
+                            }
+                        }
+                    }
+                    if (marginMm < 0 && c.borderless.none { it.equals(paper, ignoreCase = true) }) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            "这台打印机不支持该纸张的无边距，实际打印会保留边距；可改选 3mm 边距。",
+                            color = Color(0xFFFFCC80),
+                            fontSize = 11.sp
                         )
                     }
-                    if (borderCustom) {
+                    if (c.message != null && c.message!!.isNotBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        androidx.compose.material3.OutlinedTextField(
-                            value = borderText,
-                            onValueChange = { borderText = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                            label = { Text("边框文字") }
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OptionChip("无衬线", selected = borderFont == "sans") { borderFont = "sans" }
-                            OptionChip("衬线", selected = borderFont == "serif") { borderFont = "serif" }
-                            OptionChip("等宽", selected = borderFont == "mono") { borderFont = "mono" }
+                        Text(c.message ?: "", color = Color(0xFFFFB4A9), fontSize = 11.sp)
+                    }
+                } else if (c != null && c.message != null && c.message!!.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(c.message ?: "", color = Color.White.copy(alpha = 0.45f), fontSize = 11.sp)
+                }
+
+                if (mode == "photo" && borderCustom) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SectionLabel("边框文字")
+                    OutlinedTextField(
+                        value = borderText,
+                        onValueChange = { borderText = it.take(60) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("边框文字") }
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        borderFontOptions.forEach { (value, label) ->
+                            OptionChip(label, selected = borderFont == value) { borderFont = value }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("字号", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
-                            OptionChip("-", selected = false) { borderSize = (borderSize - 10).coerceAtLeast(50) }
-                            Text("${borderSize}%", color = Color.White, fontSize = 14.sp)
-                            OptionChip("+", selected = false) { borderSize = (borderSize + 10).coerceAtMost(200) }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("字号", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                        OptionChip("-", selected = false) { borderSize = (borderSize - 2).coerceAtLeast(6) }
+                        Text("${borderSize}pt", color = Color.White, fontSize = 14.sp)
+                        OptionChip("+", selected = false) { borderSize = (borderSize + 2).coerceAtMost(72) }
+                    }
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        "文字显示在照片下方白边内；默认边距 3mm，底部会按字号自动加高。",
+                        color = Color.White.copy(alpha = 0.45f),
+                        fontSize = 11.sp
+                    )
+                }
+
+                // 每张照片的旋转 / 缩放 / 平移
+                Spacer(modifier = Modifier.height(12.dp))
+                SectionLabel("照片微调")
+                if (items.size > 1) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items.forEachIndexed { index, item ->
+                            Box(
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (index == activeIndex) AccentColor.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.06f))
+                                    .clickable { activeIndex = index }
+                            ) {
+                                CloudThumb(
+                                    item = item,
+                                    backend = backend,
+                                    albumDir = albumDir,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Text(
+                                    text = "${index + 1}",
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .background(Color.Black.copy(alpha = 0.55f))
+                                        .padding(horizontal = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+                Text(
+                    text = "当前：${items.getOrNull(activeIndex)?.displayName() ?: ""}",
+                    color = Color.White.copy(alpha = 0.6f),
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OptionChip("自动", selected = activeTransform.rotate == null) {
+                        val t = activeTransform.copy().also { it.rotate = null }
+                        transforms = transforms.toMutableList().also { it[activeIndex] = t }
+                    }
+                    listOf(0, 90, 180, 270).forEach { deg ->
+                        OptionChip("${deg}°", selected = activeTransform.rotate == deg) {
+                            val t = activeTransform.copy().also { it.rotate = deg }
+                            transforms = transforms.toMutableList().also { it[activeIndex] = t }
                         }
                     }
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                TransformSlider("缩放", activeTransform.scale, 0.5f..2.5f, "%.2f") { v ->
+                    val t = activeTransform.copy().also { it.scale = v }
+                    transforms = transforms.toMutableList().also { it[activeIndex] = t }
+                }
+                TransformSlider("左右", activeTransform.x, -1f..1f, "%.2f") { v ->
+                    val t = activeTransform.copy().also { it.x = v }
+                    transforms = transforms.toMutableList().also { it[activeIndex] = t }
+                }
+                TransformSlider("上下", activeTransform.y, -1f..1f, "%.2f") { v ->
+                    val t = activeTransform.copy().also { it.y = v }
+                    transforms = transforms.toMutableList().also { it[activeIndex] = t }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = {
+                        transforms = transforms.toMutableList().also { it[activeIndex] = Backend.PhotoTransform() }
+                    }) {
+                        Text("重置", color = Color.White.copy(alpha = 0.8f))
+                    }
+                }
+                Text(
+                    "预览框内：单指/鼠标拖动平移，双指缩放；点击缩略图或预览里的照片切换当前照片。",
+                    color = Color.White.copy(alpha = 0.45f),
+                    fontSize = 11.sp
+                )
 
                 Spacer(modifier = Modifier.height(14.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    androidx.compose.material3.TextButton(onClick = onDismiss) {
+                    TextButton(onClick = onDismiss) {
                         Text("取消", color = Color.White.copy(alpha = 0.8f))
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    androidx.compose.material3.Button(
-                        enabled = !submitting && items.isNotEmpty(),
+                    Button(
+                        enabled = !submitting && items.isNotEmpty() && !tooMany && layoutError == null && layout?.slots?.isNotEmpty() == true,
                         onClick = {
                             submitting = true
+                            error = null
                             scope.launch {
                                 val err = withContext(Dispatchers.IO) {
-                                    if (mode == "photo") {
-                                        val errors = itemIds.mapNotNull { id ->
-                                            backend.requestPrint(id, "")
-                                        }
-                                        if (errors.isEmpty()) null else errors.first()
-                                    } else {
-                                        backend.submitPrintJob(mode, itemIds, paper, idSize, marginMm, copies, "", borderCustom, borderText, borderFont, borderSize)
-                                    }
+                                    backend.submitPrintJob(
+                                        mode, itemIds, paper, idSize, marginMm, copies, "",
+                                        borderCustom && mode == "photo", borderText, borderFont, borderSize,
+                                        transforms, printerId, quality, colorMode, mediaType
+                                    )
                                 }
                                 submitting = false
                                 if (err != null) {
                                     error = err
                                     Toast.makeText(context, err, Toast.LENGTH_LONG).show()
                                 } else {
-                                    Toast.makeText(context, "已提交打印申请", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "已提交打印申请，等待管理员确认", Toast.LENGTH_SHORT).show()
                                     onSubmitted()
                                 }
                             }
                         }
                     ) {
-                        Text(if (submitting) "提交中..." else "提交打印")
+                        Text(if (submitting) "提交中..." else "提交打印申请")
                     }
                 }
             }
@@ -739,12 +1283,69 @@ private fun OptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
+private fun SectionLabel(text: String) {
+    Text(text, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+    Spacer(modifier = Modifier.height(4.dp))
+}
+
+@Composable
+private fun TransformSlider(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    format: String,
+    onChange: (Float) -> Unit
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, modifier = Modifier.width(42.dp))
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = String.format(java.util.Locale.US, format, value),
+            color = Color.White.copy(alpha = 0.75f),
+            fontSize = 11.sp,
+            modifier = Modifier.width(42.dp),
+            textAlign = TextAlign.End
+        )
+    }
+}
+
+private fun qualityLabel(value: String): String = when (value) {
+    "draft" -> "草稿"
+    "normal" -> "标准"
+    "high" -> "高"
+    else -> value
+}
+
+private val borderFontOptions = listOf(
+    "genyo" to "源云明体",
+    "genryu" to "源流明体",
+    "genwan" to "源云圆体",
+    "genseki" to "源石黑体",
+    "gensen" to "源流圆体",
+    "nowar" to "有爱圆体",
+    "source-han-serif" to "思源宋体",
+    "unifont" to "Unifont",
+    "eshanbei" to "峨山碑体"
+)
+
+@Composable
 private fun PrintLayoutPreview(
     layout: Backend.PrintLayout,
     items: List<Backend.RemoteItem>,
     backend: Backend,
     albumDir: File,
-    fill: Boolean
+    fill: Boolean,
+    transforms: List<Backend.PhotoTransform>,
+    activeIndex: Int,
+    borderText: String,
+    borderSizePt: Int,
+    onSelect: (Int) -> Unit,
+    onGesture: (zoom: Float, dx: Float, dy: Float) -> Unit
 ) {
     val itemMap = remember(items) { items.associateBy { it.id } }
     val aspect = if (layout.width > 0 && layout.height > 0) layout.width.toFloat() / layout.height.toFloat() else 1.5f
@@ -753,20 +1354,42 @@ private fun PrintLayoutPreview(
             .aspectRatio(aspect)
             .fillMaxSize()
             .background(Color.White)
+            .pointerInput(activeIndex, layout.slots.size) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    onGesture(
+                        zoom,
+                        pan.x / size.width.coerceAtLeast(1) * 2f,
+                        pan.y / size.height.coerceAtLeast(1) * 2f
+                    )
+                }
+            }
     ) {
         // absolute placement using Layout
         androidx.compose.ui.layout.Layout(
             content = {
                 layout.slots.forEach { slot ->
-                    val item = itemMap[slot.itemId] ?: items.getOrNull(slot.image)
-                    if (item != null) {
+                    val byId = if (!slot.itemId.isNullOrEmpty()) {
+                        items.indexOfFirst { it.id == slot.itemId }
+                    } else {
+                        -1
+                    }
+                    val index = if (byId >= 0) byId else slot.image
+                    val item = items.getOrNull(index) ?: itemMap[slot.itemId]
+                    if (item != null && index in items.indices) {
+                        val t = transforms.getOrNull(index) ?: Backend.PhotoTransform()
                         PrintSlotPhoto(
                             item = item,
-                            rotate = if (slot.rotate != 0) slot.rotate else slot.autoRotate,
+                            rotate = t.rotate ?: slot.autoRotate,
                             fill = fill,
+                            scale = t.scale,
+                            offsetX = t.x,
+                            offsetY = t.y,
+                            selected = index == activeIndex,
                             backend = backend,
                             albumDir = albumDir,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable { onSelect(index) }
                         )
                     } else {
                         Box(Modifier.fillMaxSize().background(Color.LightGray))
@@ -791,18 +1414,36 @@ private fun PrintLayoutPreview(
                 }
             }
         }
+        if (borderText.isNotBlank()) {
+            Text(
+                text = borderText,
+                color = Color.Black,
+                fontSize = (borderSizePt.coerceIn(6, 72) * 0.55f).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            )
+        }
     }
 }
 
 /**
  * 打印版式里的单格照片：先按服务端给出（或槽位自动）的角度旋转，再按打印规则
- * 铺满（证件照 / 无边距）或等比留白（其余）。
+ * 铺满（证件照 / 无边距）或等比留白（其余），并应用当前照片的缩放/平移。
  */
 @Composable
 private fun PrintSlotPhoto(
     item: Backend.RemoteItem,
     rotate: Int,
     fill: Boolean,
+    scale: Float,
+    offsetX: Float,
+    offsetY: Float,
+    selected: Boolean,
     backend: Backend,
     albumDir: File,
     modifier: Modifier = Modifier
@@ -824,12 +1465,27 @@ private fun PrintSlotPhoto(
         attempted = true
     }
     val bmp = bitmap
+    val borderModifier = if (selected) {
+        Modifier.border(2.dp, AccentColor)
+    } else {
+        Modifier
+    }
     when {
         bmp != null -> Image(
             bitmap = bmp.asImageBitmap(),
             contentDescription = item.displayName(),
             contentScale = if (fill) ContentScale.Crop else ContentScale.Fit,
             modifier = modifier
+                .then(borderModifier)
+                .graphicsLayer {
+                    val s = scale.coerceIn(0.5f, 2.5f)
+                    // 铺满时平移会露出纸边，按偏移量补一点放大，保证始终盖住槽位。
+                    val cover = if (fill) 1f + maxOf(abs(offsetX), abs(offsetY)) else 1f
+                    scaleX = s * cover
+                    scaleY = s * cover
+                    translationX = offsetX.coerceIn(-1f, 1f) * size.width * 0.5f
+                    translationY = offsetY.coerceIn(-1f, 1f) * size.height * 0.5f
+                }
         )
         attempted -> Box(
             modifier = modifier.background(Color.LightGray),

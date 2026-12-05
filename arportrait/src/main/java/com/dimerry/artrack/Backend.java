@@ -98,6 +98,7 @@ public class Backend {
         public String id;
         public String ownerId;
         public String title;
+        public String note;
         public String imageName;
         public String videoName;
         public String status;
@@ -105,6 +106,8 @@ public class Backend {
         public String deletedAt;
         public String createdAt;
         public long sizeBytes;
+        public int width;
+        public int height;
 
         public boolean usable() {
             return id != null && imageName != null
@@ -305,18 +308,23 @@ public class Backend {
 
     /** 拉取全部未删除记录（自动翻页，最多 MAX_PAGES 页） */
     public List<RemoteItem> items() throws IOException {
-        return items(false);
+        return items("");
+    }
+
+    /** 按标题/备注搜索未删除记录（服务端 q 参数），空关键字等价于全部 */
+    public List<RemoteItem> items(String query) throws IOException {
+        return items(false, query == null ? "" : query.trim());
     }
 
     /** 拉取回收站记录（服务端 trash=1） */
     public List<RemoteItem> trashItems() throws IOException {
-        return items(true);
+        return items(true, "");
     }
 
-    private List<RemoteItem> items(boolean trash) throws IOException {
+    private List<RemoteItem> items(boolean trash, String query) throws IOException {
         List<RemoteItem> out = new ArrayList<>();
         for (int page = 1; page <= MAX_PAGES; page++) {
-            ListPage p = itemsPage(page, PAGE_SIZE, trash);
+            ListPage p = itemsPage(page, PAGE_SIZE, trash, query);
             out.addAll(p.items);
             if (p.items.isEmpty() || out.size() >= p.total) break;
         }
@@ -328,8 +336,10 @@ public class Backend {
         long total;
     }
 
-    private ListPage itemsPage(int page, int pageSize, boolean trash) throws IOException {
-        String path = "/api/v1/items?page=" + page + "&pageSize=" + pageSize + (trash ? "&trash=1" : "");
+    private ListPage itemsPage(int page, int pageSize, boolean trash, String query) throws IOException {
+        String path = "/api/v1/items?page=" + page + "&pageSize=" + pageSize
+                + (trash ? "&trash=1" : "")
+                + (query != null && !query.isEmpty() ? "&q=" + encode(query) : "");
         HttpURLConnection c = open(base(), path, "GET", true);
         try {
             int code = c.getResponseCode();
@@ -372,6 +382,9 @@ public class Backend {
         it.deletedAt = cleanName(o.optString("deletedAt", ""));
         it.createdAt = o.optString("createdAt", "");
         it.sizeBytes = o.optLong("sizeBytes", 0);
+        it.note = cleanName(o.optString("note", ""));
+        it.width = o.optInt("width", 0);
+        it.height = o.optInt("height", 0);
         return it;
     }
 
@@ -537,40 +550,111 @@ public class Backend {
         }
     }
 
+    /** 单张照片打印微调参数，对应服务端 marker::PhotoTransform。 */
+    public static class PhotoTransform {
+        /** null = 自动（长边对槽位长边）；0/90/180/270 = 手动角度 */
+        public Integer rotate;
+        public float scale = 1f;
+        public float x = 0f;
+        public float y = 0f;
+
+        public PhotoTransform() {
+        }
+
+        public PhotoTransform(Integer rotate, float scale, float x, float y) {
+            this.rotate = rotate;
+            this.scale = scale;
+            this.x = x;
+            this.y = y;
+        }
+
+        public PhotoTransform copy() {
+            return new PhotoTransform(rotate, scale, x, y);
+        }
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            try {
+                if (rotate != null) o.put("rotate", rotate.intValue());
+                o.put("scale", scale);
+                o.put("x", x);
+                o.put("y", y);
+            } catch (Throwable ignore) {
+            }
+            return o;
+        }
+    }
+
     public String submitPrintJob(String mode, java.util.List<String> itemIds, String paper,
                                  String idSize, int marginMm, int copies, String note) {
-        return submitPrintJob(mode, itemIds, paper, idSize, marginMm, copies, note, false, "", "sans", 100);
+        return submitPrintJob(mode, itemIds, paper, idSize, marginMm, copies, note,
+                false, "", "genyo", 12, java.util.Collections.<PhotoTransform>emptyList(),
+                null, null, null, null);
     }
 
     public String submitPrintJob(String mode, java.util.List<String> itemIds, String paper,
                                  String idSize, int marginMm, int copies, String note,
                                  boolean borderCustom, String borderText, String borderFont, int borderSize) {
+        return submitPrintJob(mode, itemIds, paper, idSize, marginMm, copies, note,
+                borderCustom, borderText, borderFont, borderSize,
+                java.util.Collections.<PhotoTransform>emptyList(), null, null, null, null);
+    }
+
+    /**
+     * 提交打印申请（单张 / 拼版 / 证件照共用）。
+     * 与 Web 端一致：把打印机、质量、颜色、纸张类型、边距/边框和每张照片的旋转/缩放/平移
+     * 一起提交，缺省值由服务端清洗。
+     */
+    public String submitPrintJob(String mode, java.util.List<String> itemIds, String paper,
+                                 String idSize, int marginMm, int copies, String note,
+                                 boolean borderCustom, String borderText, String borderFont, int borderSize,
+                                 java.util.List<PhotoTransform> transforms,
+                                 String printerId, String quality, String colorMode, String mediaType) {
         HttpURLConnection c = null;
         try {
+            boolean isPhoto = !"idphoto".equals(mode) && !"sheet".equals(mode);
+            if (itemIds == null || itemIds.isEmpty()) return "未选择照片";
+            if (isPhoto && itemIds.size() != 1) return "单张打印只能选择 1 张照片";
+
             JSONObject body = new JSONObject();
-            JSONArray arr = new JSONArray();
-            for (String id : itemIds) arr.put(id);
-            body.put("items", arr);
-            body.put("copies", Math.max(1, copies));
-            body.put("paper", paper == null ? "6" : paper);
-            body.put("marginMm", marginMm);
+            body.put("copies", Math.max(1, Math.min(20, copies)));
             body.put("note", note == null ? "" : note);
-            body.put("borderCustom", borderCustom);
-            body.put("borderText", borderText == null ? "" : borderText);
-            body.put("borderFont", borderFont == null ? "sans" : borderFont);
-            body.put("borderSize", borderSize);
+            if (printerId != null && !printerId.trim().isEmpty()) body.put("printerId", printerId);
+            if (quality != null && !quality.trim().isEmpty()) body.put("quality", quality);
+            if (colorMode != null && !colorMode.trim().isEmpty()) body.put("colorMode", colorMode);
+            if (mediaType != null && !mediaType.trim().isEmpty()) body.put("mediaType", mediaType);
+
+            JSONArray tf = new JSONArray();
+            if (transforms != null) {
+                for (PhotoTransform t : transforms) tf.put((t == null ? new PhotoTransform() : t).toJson());
+            }
+            if (tf.length() > 0) body.put("transforms", tf);
 
             String endpoint;
             if ("idphoto".equals(mode)) {
-                endpoint = "/api/v1/print-jobs/idphoto";
+                JSONArray arr = new JSONArray();
+                for (String id : itemIds) arr.put(id);
+                body.put("itemIds", arr);
                 body.put("size", idSize == null ? "1" : idSize);
+                endpoint = "/api/v1/print-jobs/idphoto";
             } else if ("sheet".equals(mode)) {
+                JSONArray arr = new JSONArray();
+                for (String id : itemIds) arr.put(id);
+                body.put("itemIds", arr);
+                if (paper != null) body.put("paper", paper);
+                body.put("marginMm", marginMm);
                 endpoint = "/api/v1/print-jobs/batch";
             } else {
-                // single photo
-                if (itemIds.isEmpty()) return "未选择照片";
-                return requestPrint(itemIds.get(0), note);
+                body.put("paper", paper == null ? "4x6" : paper);
+                body.put("marginMm", marginMm);
+                body.put("variant", "photo");
+                body.put("borderCustom", borderCustom);
+                body.put("borderText", borderText == null ? "" : borderText);
+                body.put("borderFont", borderFont == null ? "genyo" : borderFont);
+                body.put("borderSize", borderSize);
+                endpoint = "/api/v1/items/" + encode(itemIds.get(0)) + "/print";
             }
+
             c = open(base(), endpoint, "POST", true);
             c.setRequestProperty("Content-Type", "application/json");
             byte[] payload = body.toString().getBytes(Charset.forName("UTF-8"));
@@ -585,6 +669,183 @@ public class Backend {
         } catch (Throwable t) {
             Log.w(TAG, "print submit failed", t);
             return "申请失败：" + t.getClass().getSimpleName();
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    /* ---------------- 打印机 / 打印默认值 ---------------- */
+
+    public static class Printer {
+        public String id;
+        public String name;
+        public String host;
+        public int port;
+        public boolean isDefault;
+        public String model;
+        public String stateText;
+
+        public String label() {
+            String n = name == null || name.trim().isEmpty() ? host : name;
+            if (model != null && !model.trim().isEmpty() && !n.contains(model)) {
+                n = n + " · " + model;
+            }
+            if (stateText != null && !stateText.trim().isEmpty()) n = n + " · " + stateText;
+            return n;
+        }
+    }
+
+    public static class MediaType {
+        public String value;
+        public String label;
+    }
+
+    public static class PrinterCaps {
+        public boolean available;
+        public final List<String> borderless = new ArrayList<>();
+        public final List<String> quality = new ArrayList<>();
+        public final List<String> colorModes = new ArrayList<>();
+        public final List<MediaType> mediaTypes = new ArrayList<>();
+        public String message;
+    }
+
+    public List<Printer> printers() throws IOException {
+        List<Printer> out = new ArrayList<>();
+        HttpURLConnection c = open(base(), "/api/v1/printers", "GET", true);
+        try {
+            int code = c.getResponseCode();
+            String text = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+            if (code == 401) throw new IOException("登录已失效，请重新登录");
+            JSONObject json = safeJson(text);
+            captureCsrf(json);
+            if (code >= 400) throw new IOException(errOf(json, "获取打印机失败 HTTP " + code));
+            JSONArray arr = json == null ? null : json.optJSONArray("printers");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    Printer p = new Printer();
+                    p.id = o.optString("id", "");
+                    p.name = o.optString("name", "");
+                    p.host = o.optString("host", "");
+                    p.port = o.optInt("port", 0);
+                    p.isDefault = o.optBoolean("isDefault", false);
+                    p.model = o.optString("model", "");
+                    p.stateText = o.optString("stateText", "");
+                    itemWarnClean(p);
+                    if (!p.id.isEmpty()) out.add(p);
+                }
+            }
+            return out;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private static void itemWarnClean(Printer p) {
+        // 服务端对未探测字段返回 null，optString 会得到 "null"。
+        if ("null".equalsIgnoreCase(p.model)) p.model = "";
+        if ("null".equalsIgnoreCase(p.stateText)) p.stateText = "";
+    }
+
+    public PrinterCaps printerCaps(String printerId) throws IOException {
+        HttpURLConnection c = open(base(), "/api/v1/printers/" + encode(printerId) + "/capabilities", "GET", true);
+        try {
+            int code = c.getResponseCode();
+            String text = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+            if (code == 401) throw new IOException("登录已失效，请重新登录");
+            JSONObject json = safeJson(text);
+            captureCsrf(json);
+            if (code >= 400) throw new IOException(errOf(json, "读取打印机能力失败 HTTP " + code));
+            PrinterCaps caps = new PrinterCaps();
+            if (json == null) return caps;
+            caps.available = json.optBoolean("available", false);
+            caps.message = json.optString("message", "");
+            if ("null".equalsIgnoreCase(caps.message)) caps.message = "";
+            JSONArray borderless = json.optJSONArray("borderless");
+            if (borderless != null) for (int i = 0; i < borderless.length(); i++) caps.borderless.add(borderless.optString(i));
+            JSONArray quality = json.optJSONArray("quality");
+            if (quality != null) for (int i = 0; i < quality.length(); i++) caps.quality.add(quality.optString(i));
+            JSONArray colors = json.optJSONArray("colorModes");
+            if (colors != null) for (int i = 0; i < colors.length(); i++) caps.colorModes.add(colors.optString(i));
+            JSONArray media = json.optJSONArray("mediaTypes");
+            if (media != null) for (int i = 0; i < media.length(); i++) {
+                JSONObject o = media.optJSONObject(i);
+                if (o == null) continue;
+                MediaType m = new MediaType();
+                m.value = o.optString("value", "");
+                m.label = o.optString("label", m.value);
+                if (!m.value.isEmpty()) caps.mediaTypes.add(m);
+            }
+            return caps;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    public static class PrintDefaults {
+        public String paper = "4x6";
+        public int marginMm = 0;
+        public String quality = "high";
+        public String colorMode = "color";
+        public String mediaType = "photo";
+    }
+
+    public PrintDefaults printDefaults() throws IOException {
+        HttpURLConnection c = open(base(), "/api/v1/print-defaults", "GET", true);
+        try {
+            int code = c.getResponseCode();
+            String text = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+            JSONObject json = safeJson(text);
+            captureCsrf(json);
+            if (code >= 400 || json == null) throw new IOException(errOf(json, "读取打印默认值失败 HTTP " + code));
+            PrintDefaults d = new PrintDefaults();
+            String paper = json.optString("printMediaDefault", "");
+            if (!paper.isEmpty() && !"null".equalsIgnoreCase(paper)) d.paper = paper;
+            d.marginMm = json.optInt("printMarginMm", 0);
+            String q = json.optString("printQuality", "");
+            if (!q.isEmpty() && !"null".equalsIgnoreCase(q)) d.quality = q;
+            String cm = json.optString("printColorMode", "");
+            if (!cm.isEmpty() && !"null".equalsIgnoreCase(cm)) d.colorMode = cm;
+            String mt = json.optString("printMediaType", "");
+            if (!mt.isEmpty() && !"null".equalsIgnoreCase(mt)) d.mediaType = mt;
+            return d;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /* ---------------- 分享链接 ---------------- */
+
+    public static class ShareResult {
+        public String id;
+        public String token;
+        public String url;
+    }
+
+    /** 为一张作品生成分享链接（默认 7 天、不限次数）。 */
+    public ShareResult createShare(String itemId) throws Exception {
+        HttpURLConnection c = null;
+        try {
+            JSONObject body = new JSONObject();
+            body.put("expires_in_hours", 168);
+            body.put("max_uses", 0);
+            c = open(base(), "/api/v1/items/" + encode(itemId) + "/shares", "POST", true);
+            c.setRequestProperty("Content-Type", "application/json");
+            byte[] payload = body.toString().getBytes(Charset.forName("UTF-8"));
+            c.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream os = c.getOutputStream()) { os.write(payload); }
+            int code = c.getResponseCode();
+            String text = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+            JSONObject json = safeJson(text);
+            captureCsrf(json);
+            if (code >= 400 || json == null) throw new IOException(errOf(json, "创建分享链接失败 HTTP " + code));
+            ShareResult r = new ShareResult();
+            r.id = json.optString("id", "");
+            r.token = json.optString("token", "");
+            r.url = json.optString("url", "");
+            if (r.url.isEmpty()) throw new IOException("服务端没有返回分享链接");
+            return r;
         } finally {
             if (c != null) c.disconnect();
         }
