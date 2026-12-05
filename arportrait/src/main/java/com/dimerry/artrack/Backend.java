@@ -476,9 +476,13 @@ public class Backend {
 
     public static class PrintSlot {
         public String itemId;
+        /** 服务端 layout 接口返回的源照片下标（对应请求 items 的顺序）；旧接口可能只给 itemId。 */
+        public int image = -1;
         public float x, y, w, h;
         public float cropX, cropY, cropW, cropH;
         public int rotate;
+        /** 服务端按“长边对长边”给出的自动旋转角（0 / 90）。 */
+        public int autoRotate;
     }
 
     public PrintLayout fetchPrintLayout(String mode, java.util.List<String> itemIds, String paper,
@@ -513,6 +517,7 @@ public class Backend {
                     if (o == null) continue;
                     PrintSlot s = new PrintSlot();
                     s.itemId = o.optString("itemId", "");
+                    s.image = o.has("image") ? o.optInt("image", -1) : -1;
                     s.x = (float) o.optDouble("x", 0);
                     s.y = (float) o.optDouble("y", 0);
                     s.w = (float) o.optDouble("w", 0);
@@ -522,6 +527,7 @@ public class Backend {
                     s.cropW = (float) o.optDouble("cropW", 1);
                     s.cropH = (float) o.optDouble("cropH", 1);
                     s.rotate = o.optInt("rotate", 0);
+                    s.autoRotate = o.optInt("autoRotate", 0);
                     out.slots.add(s);
                 }
             }
