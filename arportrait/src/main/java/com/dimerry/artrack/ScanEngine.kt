@@ -5,7 +5,6 @@ import android.os.SystemClock
 import android.util.Log
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Photon Camera 侧的扫描引擎：复用 ar-portrait 的 TargetStore / TracearScanner /
@@ -176,8 +175,8 @@ class ScanEngine(
         }
         if (count > 0) sceneLuma = sum.toFloat() / count
 
-        // 交付时刻 = 分析帧开始处理时刻（对齐 ar-portrait 的 msg.timestamp 语义）：
-        // 渲染期外推补偿的是采集→分析开始之间的管线延迟，不重复补偿本次 native 耗时。
+        // 交付时刻取分析帧开始处理时刻，与 ar-portrait 的 msg.timestamp 语义一致；
+        // TracearPose 以它为时间节点做速度 EMA 与渲染期外推。
         val poseMs = SystemClock.elapsedRealtime()
         val sr = scanner.scanY(frame.y, frame.width, frame.height, frame.rotation, frame.tsMs)
         if (sr == null) {

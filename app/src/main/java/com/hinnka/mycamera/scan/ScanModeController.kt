@@ -231,7 +231,7 @@ class ScanModeController(
         val ok = result.storeIdx >= 0 && result.status > 0 && result.poseValid
         if (!ok) {
             // 偶发丢一帧不要把框和视频立刻收掉：保持 260ms，避免识别/视频在
-            // “有→无→有”之间来回跳。超过 120ms 先停视频，只留框。
+            // “有→无→有”之间来回跳。保持期内视频继续播，超过 260ms 再收。
             if (lastOkTs > 0 && nowMs - lastOkTs < HOLD_MS) return
             // 框最多保持 260ms；视频单独留 2.5s 的“隐藏但不停解码”窗口。
             // 这样丢帧时画面不会残留，重新命中时也不会从第 0 帧重启造成跳变。
