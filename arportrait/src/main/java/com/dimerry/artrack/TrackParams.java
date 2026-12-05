@@ -64,6 +64,8 @@ public final class TrackParams {
      * 单目标 ORB 的代价，把位姿往真值上拉一点，漂移就不会累积。</p>
      */
     public int verifyEvery = 15;
+    /** 纸边跟踪期间，ORB 多久确认一次“这是哪张图”（毫秒）。 */
+    public long paperRecognizeEveryMs = 800;
     /** 校验位姿与光流位姿差超过这个像素数就开始慢慢纠偏（每帧拉 35%） */
     public float verifyPullPx = 2f;
     /** 差得更大（比如真跟丢了）就直接换成校验位姿并重新播种 */
