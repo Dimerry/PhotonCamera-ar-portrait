@@ -88,12 +88,11 @@ class ScanModeController(
     private var lastOkTs = 0L
     private var videoCandidateIdx = -1
     private var videoCandidateFrames = 0
-    private var lastLoggedOk: Boolean? = null
 
     private val prefs = context.getSharedPreferences("artrack", Context.MODE_PRIVATE)
-    private val gyroPredict = prefs.getBoolean("gyro_predict", true)
-    private val predSpanMs = prefs.getInt("predict_span_ms", 40)
-    private val borderMode = readBorderMode()
+    @Volatile private var gyroPredict = prefs.getBoolean("gyro_predict", true)
+    @Volatile private var predSpanMs = prefs.getInt("predict_span_ms", 40)
+    @Volatile private var borderMode = readBorderMode()
     private val gyro = GyroPredictor()
     private var renderLoop = false
     private var predBase: FloatArray? = null
@@ -113,6 +112,7 @@ class ScanModeController(
     private val renderCallback = Choreographer.FrameCallback { frameTimeNs -> onRenderFrame(frameTimeNs) }
 
     fun start() {
+        refreshRuntimePrefs()
         ui.value = ScanUiState(
             active = true,
             status = "正在启动扫描…",
@@ -126,6 +126,9 @@ class ScanModeController(
 
     fun attachVideoView(view: VideoGlView) {
         if (videoView === view) return
+        // 上次进入直连兜底后，回到相机页/再次扫描时重新尝试 GL 合成，
+        // 否则会把“直连+旧四边形”一直带进来，表现就是视频整块变黑。
+        view.setDirectMode(false)
         videoView = view
         view.showVideo(false)
         if (videoOverlay == null) {
@@ -145,9 +148,12 @@ class ScanModeController(
     }
 
     fun resume() {
+        refreshRuntimePrefs()
         if (gyroPredict && !gyro.isRunning()) {
             gyro.start(context)
         }
+        videoView?.setDirectMode(false)
+        videoView?.ensureEngine()
     }
 
     fun release() {
@@ -212,14 +218,11 @@ class ScanModeController(
 
     private fun handleResult(result: FeatureMatcher.ScanResult?, matcherReady: Boolean) {
         if (released) return
+        refreshRuntimePrefs()
         val sr = result
         val ok = sr != null && sr.result != null && sr.result.ok &&
             sr.storeIdx >= 0 && sr.frameW > 0 && sr.frameH > 0
         val nowMs = SystemClock.elapsedRealtime()
-        if (lastLoggedOk != ok) {
-            Log.d(TAG, "recognition hit=$ok idx=${sr?.storeIdx ?: -1} inliers=${sr?.result?.inliers ?: 0}")
-            lastLoggedOk = ok
-        }
         if (!ok) {
             missFrames++
             if (missFrames >= 8) {
@@ -313,7 +316,9 @@ class ScanModeController(
             showBorder = borderMode != 0,
             borderOnly = borderMode == 2,
         )
-        setVideoQuadPx(smoothPx)
+        // 刚回前台时 VideoGlView 可能还没量出尺寸；此时 smoothPx 还是分析帧
+        // 坐标，直接塞给 GL 会把视频放大到整屏。等下一帧有尺寸后再设。
+        if (viewW > 0 && viewH > 0) setVideoQuadPx(smoothPx)
         videoView?.let { it.setTargetAspect(sr.targetAspect) }
         if (sr.storeIdx == videoCandidateIdx) {
             videoCandidateFrames++
@@ -348,6 +353,34 @@ class ScanModeController(
             Arrays.fill(predDelta, 0f)
             lastPredQuad = null
             startRenderLoop()
+        }
+    }
+
+    /** 设置页可能在本控制器存活期间改陀螺/边框模式，不能只在构造时读一次。 */
+    private fun refreshRuntimePrefs() {
+        val wantGyro = prefs.getBoolean("gyro_predict", true)
+        predSpanMs = prefs.getInt("predict_span_ms", predSpanMs)
+        if (wantGyro != gyroPredict) {
+            gyroPredict = wantGyro
+            if (wantGyro) {
+                if (!gyro.isRunning()) gyro.start(context)
+            } else {
+                gyro.stop()
+                stopRenderLoop()
+            }
+        }
+        val wantBorder = readBorderMode()
+        if (wantBorder != borderMode) {
+            borderMode = wantBorder
+            ui.value = ui.value.copy(
+                showBorder = wantBorder != 0,
+                borderOnly = wantBorder == 2,
+            )
+            if (wantBorder == 2) {
+                videoView?.showVideo(false)
+                videoView?.clearQuad()
+                stopVideo()
+            }
         }
     }
 
@@ -539,7 +572,13 @@ class ScanModeController(
                 val f = if (f35 > 0f) f35 * predRawW / 36.0 else predRawW * 1.2
                 kUnrot = RotationMath.cameraK(f, predRawW / 2.0, predRawH / 2.0)
             }
-            val targetNs = predTsNs + predSpanMs * 1_000_000L
+            // 结果稀疏时（跟踪/校验帧之间可能隔 100~300ms），固定“采集+span”
+            // 会让框冻结在那一帧。这里按当前时刻补到预览帧，最多外推 150ms。
+            val previewLagNs = predSpanMs.coerceIn(0, 60) * 1_000_000L
+            val targetNs = minOf(
+                nowNs - previewLagNs,
+                predTsNs + 150_000_000L
+            )
             if (targetNs <= predTsNs) return null
             val h = gyro.predictionHomography(
                 predTsNs, targetNs, predRot, kUnrot, predRawW, predRawH

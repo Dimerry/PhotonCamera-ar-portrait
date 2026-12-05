@@ -1339,16 +1339,28 @@ public class FeatureMatcher {
         resetTrack();
         if (r.objPts == null || r.imgPts == null || r.objPts.length < p.minTrackPts) return;
         try {
-            boolean hi = frameHi != null && !frameHi.empty()
-                    && frameGray != null && frameHi.cols() > frameGray.cols() * 1.2;
-            trackScale = hi ? frameHi.cols() / (float) frameGray.cols() : 1f;
+            // 跟踪帧始终喂 frameHi（display），播种时也必须把 prevGray 存成 frameHi。
+            // 旧逻辑只有在 hi 比 lo 大 1.2 倍以上才这么做；720x480 预览时
+            // hi=480x720、lo=427x640，比例只有 1.125，于是播种存了 lo、下一帧
+            // 却拿 hi 去跟，track() 每帧因尺寸不一致返回 null，光流永远退化成
+            // 每帧 ORB 重定位——这就是“框跟不上”的根因。
+            Mat seedFrame = (frameHi != null && !frameHi.empty()) ? frameHi : frameGray;
+            if (seedFrame == null || seedFrame.empty()) return;
+            float scale = 1f;
+            if (frameGray != null && !frameGray.empty()
+                    && (seedFrame.cols() != frameGray.cols() || seedFrame.rows() != frameGray.rows())) {
+                float hiLong = Math.max(seedFrame.cols(), seedFrame.rows());
+                float loLong = Math.max(1, Math.max(frameGray.cols(), frameGray.rows()));
+                scale = hiLong / loLong;
+            }
+            trackScale = scale;
             Point[] pts = new Point[r.imgPts.length];
             for (int i = 0; i < pts.length; i++) {
-                pts[i] = new Point(r.imgPts[i].x * trackScale, r.imgPts[i].y * trackScale);
+                pts[i] = new Point(r.imgPts[i].x * scale, r.imgPts[i].y * scale);
             }
             prevPts = new MatOfPoint2f(pts);
             trackObjPts = r.objPts.clone();
-            prevGray = (hi ? frameHi : frameGray).clone();
+            prevGray = seedFrame.clone();
             trackIdx = t.storeIdx;
             trackFrames = 0;
             trackMiss = 0;

@@ -145,6 +145,8 @@ public class VideoOverlay {
         if (running && src.sameAs(current)) return;
         Trace.log("Video", "play src=" + (src.local != null ? src.local.getAbsolutePath() : src.url));
         stop();
+        VideoGlView v = glView;
+        if (v != null) v.setDirectMode(false);
         muted = false;
         final int gen = ++playGen;
         running = true;
