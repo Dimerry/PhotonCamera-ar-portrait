@@ -1680,7 +1680,6 @@ fun CameraScreen(
                         )
                         ScanOverlay(
                             ui = scanUi,
-                            onGalleryClick = onGalleryClick,
                             modifier = Modifier.matchParentSize().zIndex(1f)
                         )
                     }
@@ -1963,6 +1962,85 @@ fun CameraScreen(
             }
 
             topBar()
+
+            if (scanMode) {
+                // 扫描模式沿用拍摄模式的底部布局：相册缩略图在左下角，
+                // 状态文字放在取景框下方的参数栏位置，不再压进取景画面。
+                CameraBottomControlsLayout(
+                    viewfinderBottom = viewfinderTop + cardHeight,
+                    zoomBar = {},
+                    parameterRuler = {},
+                    parameterBar = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(CameraControlsLayoutDefaults.ParameterBarHeight),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = scanUi.status,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                modifier = Modifier
+                                    .background(
+                                        Color.Black.copy(alpha = 0.42f),
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    },
+                    captureControls = {
+                        CameraCaptureControlsLayout(
+                            transition = filterPanelTransition,
+                            placement = capturePlacement,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(CameraControlsLayoutDefaults.CaptureButtonSize),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 32.dp)
+                                ) {
+                                    GalleryThumbnail(
+                                        latestPhoto = latestPhoto,
+                                        viewModel = galleryViewModel,
+                                        onClick = onGalleryClick
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(CameraControlsLayoutDefaults.ModeSwitcherHeight),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    onClick = { viewModel.setScanMode(false) },
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.12f),
+                                    contentColor = Color.White
+                                ) {
+                                    Text(
+                                        text = "退出扫描",
+                                        fontSize = 13.sp,
+                                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                            Box {}
+                        }
+                    },
+                    capturePlacement = capturePlacement,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
             if (!scanMode) {
                 CameraBottomControlsLayout(
@@ -3113,7 +3191,6 @@ private fun Context.findActivity(): Activity? {
 @Composable
 private fun ScanOverlay(
     ui: ScanUiState,
-    onGalleryClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val accent = AccentColor
@@ -3136,30 +3213,6 @@ private fun ScanOverlay(
                     )
                 }
             }
-        }
-        Text(
-            text = ui.status,
-            color = Color.White,
-            fontSize = 12.sp,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .padding(start = 16.dp, top = 56.dp)
-                .background(Color.Black.copy(alpha = 0.42f), RoundedCornerShape(8.dp))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-        )
-        PhysicalButton(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = 16.dp, bottom = 16.dp)
-                .size(44.dp),
-            onClick = onGalleryClick,
-        ) {
-            Icon(
-                imageVector = AppIcons.PhotoLibrary,
-                contentDescription = stringResource(R.string.gallery),
-                modifier = Modifier.size(20.dp),
-                tint = Color.White,
-            )
         }
     }
 }

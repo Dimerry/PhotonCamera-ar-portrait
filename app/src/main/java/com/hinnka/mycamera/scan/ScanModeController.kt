@@ -11,6 +11,7 @@ import com.dimerry.artrack.Backend
 import com.dimerry.artrack.FeatureMatcher
 import com.dimerry.artrack.GyroPredictor
 import com.dimerry.artrack.Homog
+import com.dimerry.artrack.QuadSmoother
 import com.dimerry.artrack.RotationMath
 import com.dimerry.artrack.ScanEngine
 import com.dimerry.artrack.VideoGlView
@@ -82,8 +83,11 @@ class ScanModeController(
     @Volatile private var frontCamera = false
     @Volatile private var released = false
     private var missFrames = 0
-    private var smoothed = FloatArray(8)
+    private val smoother = QuadSmoother()
     private var hasSmoothed = false
+    private var lastOkTs = 0L
+    private var videoCandidateIdx = -1
+    private var videoCandidateFrames = 0
 
     private val prefs = context.getSharedPreferences("artrack", Context.MODE_PRIVATE)
     private val gyroPredict = prefs.getBoolean("gyro_predict", true)
@@ -210,14 +214,30 @@ class ScanModeController(
         val sr = result
         val ok = sr != null && sr.result != null && sr.result.ok &&
             sr.storeIdx >= 0 && sr.frameW > 0 && sr.frameH > 0
+        val nowMs = SystemClock.elapsedRealtime()
         if (!ok) {
             missFrames++
             if (missFrames >= 8) {
                 // 目标离开画面后回到全库扫描，否则会一直只比对上一个目标。
                 engine.setPreferred(-1)
             }
-            stopRenderLoop()
+            // 偶发丢一帧不要把框和视频立刻收掉：保持 260ms，避免识别/视频在
+            // “有→无→有”之间来回跳。超过 120ms 先停视频，只留框。
+            if (smoother.isInited() && lastOkTs > 0 && nowMs - lastOkTs < HOLD_MS) {
+                if (nowMs - lastOkTs > 120 && videoPlaying()) {
+                    stopVideo()
+                    videoView?.clearQuad()
+                }
+                return
+            }
+            engine.setPreferred(-1)
+            smoother.reset()
             hasSmoothed = false
+            lastOkTs = 0L
+            missFrames = 0
+            videoCandidateIdx = -1
+            videoCandidateFrames = 0
+            stopRenderLoop()
             ui.value = ui.value.copy(
                 status = statusText(sr),
                 quad = emptyList(),
@@ -230,6 +250,8 @@ class ScanModeController(
             stopVideo()
             return
         }
+        lastOkTs = nowMs
+        missFrames = 0
         val corners = sr!!.result.corners
         val viewW = videoView?.width ?: 0
         val viewH = videoView?.height ?: 0
@@ -240,26 +262,38 @@ class ScanModeController(
         }
         val dx = if (viewW > 0) (viewW - sr.frameW * scale) / 2f else 0f
         val dy = if (viewH > 0) (viewH - sr.frameH * scale) / 2f else 0f
-        val q = ArrayList<Float>(8)
+        val qPx = FloatArray(8)
         for (i in 0 until 4) {
             var x = corners[i * 2]
             if (frontCamera) x = sr.frameW - x
             val y = corners[i * 2 + 1]
             if (viewW > 0 && viewH > 0) {
-                q.add(((x * scale + dx) / viewW).coerceIn(0f, 1f))
-                q.add(((y * scale + dy) / viewH).coerceIn(0f, 1f))
+                qPx[i * 2] = (x * scale + dx).coerceIn(0f, viewW.toFloat())
+                qPx[i * 2 + 1] = (y * scale + dy).coerceIn(0f, viewH.toFloat())
             } else {
-                q.add((x / sr.frameW).coerceIn(0f, 1f))
-                q.add((y / sr.frameH).coerceIn(0f, 1f))
+                qPx[i * 2] = x.coerceIn(0f, sr.frameW.toFloat())
+                qPx[i * 2 + 1] = y.coerceIn(0f, sr.frameH.toFloat())
             }
         }
-        missFrames = 0
-        // 轻量低通，压掉逐帧 ORB 抖动；目标丢失时立刻重置。
-        if (hasSmoothed) {
-            for (i in 0 until 8) q[i] = smoothed[i] * 0.6f + q[i] * 0.4f
-        }
-        for (i in 0 until 8) smoothed[i] = q[i]
+        // QuadSmoother 的门限/死区都是像素单位；之前直接用归一化坐标做 EMA，
+        // 平滑几乎不起作用，识别帧和预测帧交替时整框就会来回跳。
+        val sampleMs = if (sr.tsMs > 0) sr.tsMs else nowMs
+        val quality = (sr.result.inliers / 40f).coerceIn(0.25f, 1f)
+        val weight = if (sr.tracked) 0.9f else (sr.result.inliers / 50f).coerceIn(0.5f, 1f)
+        val smoothPx = (if (sr.tracked) {
+            smoother.follow(qPx, quality, sampleMs)
+        } else {
+            smoother.update(qPx, weight, sampleMs)
+        }).clone()
         hasSmoothed = true
+        val q = ArrayList<Float>(8)
+        if (viewW > 0 && viewH > 0) {
+            for (i in 0 until 8) {
+                q.add((smoothPx[i] / if (i % 2 == 0) viewW else viewH).coerceIn(0f, 1f))
+            }
+        } else {
+            for (i in 0 until 8) q.add((smoothPx[i] / if (i % 2 == 0) sr.frameW else sr.frameH).coerceIn(0f, 1f))
+        }
         val name = engine.targetName(sr.storeIdx)
         ui.value = ui.value.copy(
             status = "自动识别 · $name" + if (sr.result.inliers < 30) " · 信号弱" else "",
@@ -270,17 +304,21 @@ class ScanModeController(
             showBorder = borderMode != 0,
             borderOnly = borderMode == 2,
         )
-        setVideoQuad(q)
+        setVideoQuadPx(smoothPx)
         videoView?.let { it.setTargetAspect(sr.targetAspect) }
-        if (!ui.value.borderOnly) startVideoIfNeeded(sr.storeIdx)
+        if (sr.storeIdx == videoCandidateIdx) {
+            videoCandidateFrames++
+        } else {
+            videoCandidateIdx = sr.storeIdx
+            videoCandidateFrames = 1
+        }
+        // 新目标连续两帧确认后再换视频，偶发误匹配不会把正在播的视频重启。
+        if (!ui.value.borderOnly && videoCandidateFrames >= 2) startVideoIfNeeded(sr.storeIdx)
         updateVideoGain()
 
         // 记录这一帧的位姿，渲染循环按陀螺仪增量把框推到上屏时刻。
         if (viewW > 0 && viewH > 0) {
-            predBase = FloatArray(8)
-            for (i in 0 until 8) {
-                predBase!![i] = if (i % 2 == 0) q[i] * viewW else q[i] * viewH
-            }
+            predBase = smoothPx
             predS = scale
             predDx = dx
             predDy = dy
@@ -568,5 +606,7 @@ class ScanModeController(
         private const val TAG = "PhotonScanMode"
         private const val PRED_DEAD_PX = 1.6f
         private const val PRED_SMOOTH = 0.55f
+        /** 偶发丢帧保持时长：与旧 AR 客户端一致，避免框/视频闪烁。 */
+        private const val HOLD_MS = 260L
     }
 }
