@@ -1977,17 +1977,31 @@ fun CameraScreen(
                                 .height(CameraControlsLayoutDefaults.ParameterBarHeight),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = scanUi.status,
-                                color = Color.White,
-                                fontSize = 12.sp,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
                                     .background(
                                         Color.Black.copy(alpha = 0.42f),
                                         RoundedCornerShape(8.dp)
                                     )
                                     .padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
+                            ) {
+                                Text(
+                                    text = scanUi.status,
+                                    color = Color.White,
+                                    fontSize = 12.sp
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                // 始终占位，弱信号时点亮；避免文字长度一会长一会短
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .background(
+                                            if (scanUi.weakSignal) Color(0xFFFF4D4F) else Color.Transparent,
+                                            CircleShape
+                                        )
+                                )
+                            }
                         }
                     },
                     captureControls = {
