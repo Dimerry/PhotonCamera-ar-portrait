@@ -85,6 +85,8 @@ for abi in $TARGETS; do
   if [ -n "${TRACEAR_CPU:-}" ]; then
     extra_flags="$extra_flags -C target-cpu=${TRACEAR_CPU}"
   fi
+  # 不把构建机的绝对路径/用户名写进 .so（panic 位置与调试信息）。
+  extra_flags="$extra_flags --remap-path-prefix=$PWD=/src --remap-path-prefix=$HOME=/build"
   env \
     "CARGO_TARGET_$(echo "$triple" | tr 'a-z-' 'A-Z_')_LINKER=$linker" \
     "CC_${triple//-/_}=$linker" \

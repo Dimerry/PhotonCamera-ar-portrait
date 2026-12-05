@@ -1570,7 +1570,7 @@
     <string name="settings_ar_error_log">错误日志</string>
     <string name="settings_ar_error_log_description">崩溃与运行轨迹</string>
     <string name="settings_ar_login_title">登录后端</string>
-    <string name="settings_ar_login_host">服务器地址，如 http://192.168.1.10:8090</string>
+    <string name="settings_ar_login_host">服务器地址，如 http://192.0.2.10:8090</string>
     <string name="settings_ar_login_user">用户名</string>
     <string name="settings_ar_login_password">密码</string>
     <string name="settings_ar_login_missing">请填全地址、用户名、密码</string>
