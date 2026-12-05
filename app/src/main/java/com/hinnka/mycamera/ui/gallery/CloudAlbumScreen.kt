@@ -555,7 +555,13 @@ internal fun CloudPrintPreviewDialog(
                     when {
                         loading && l == null -> CircularProgressIndicator(color = AccentColor)
                         l != null && l.slots.isNotEmpty() -> {
-                            PrintLayoutPreview(layout = l, items = items, backend = backend, albumDir = albumDir)
+                            PrintLayoutPreview(
+                                layout = l,
+                                items = items,
+                                backend = backend,
+                                albumDir = albumDir,
+                                fill = mode == "idphoto" || marginMm < 0
+                            )
                         }
                         else -> {
                             if (items.size == 1) {
@@ -737,7 +743,8 @@ private fun PrintLayoutPreview(
     layout: Backend.PrintLayout,
     items: List<Backend.RemoteItem>,
     backend: Backend,
-    albumDir: File
+    albumDir: File,
+    fill: Boolean
 ) {
     val itemMap = remember(items) { items.associateBy { it.id } }
     val aspect = if (layout.width > 0 && layout.height > 0) layout.width.toFloat() / layout.height.toFloat() else 1.5f
@@ -751,9 +758,16 @@ private fun PrintLayoutPreview(
         androidx.compose.ui.layout.Layout(
             content = {
                 layout.slots.forEach { slot ->
-                    val item = itemMap[slot.itemId]
+                    val item = itemMap[slot.itemId] ?: items.getOrNull(slot.image)
                     if (item != null) {
-                        CloudThumb(item = item, backend = backend, albumDir = albumDir, modifier = Modifier.fillMaxSize())
+                        PrintSlotPhoto(
+                            item = item,
+                            rotate = if (slot.rotate != 0) slot.rotate else slot.autoRotate,
+                            fill = fill,
+                            backend = backend,
+                            albumDir = albumDir,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     } else {
                         Box(Modifier.fillMaxSize().background(Color.LightGray))
                     }
@@ -776,6 +790,59 @@ private fun PrintLayoutPreview(
                     placeable.place(x, y)
                 }
             }
+        }
+    }
+}
+
+/**
+ * 打印版式里的单格照片：先按服务端给出（或槽位自动）的角度旋转，再按打印规则
+ * 铺满（证件照 / 无边距）或等比留白（其余）。
+ */
+@Composable
+private fun PrintSlotPhoto(
+    item: Backend.RemoteItem,
+    rotate: Int,
+    fill: Boolean,
+    backend: Backend,
+    albumDir: File,
+    modifier: Modifier = Modifier
+) {
+    var bitmap by remember(item.id, item.imageName, rotate) { mutableStateOf<Bitmap?>(null) }
+    var attempted by remember(item.id, item.imageName, rotate) { mutableStateOf(false) }
+    LaunchedEffect(item.id, item.imageName, rotate) {
+        bitmap = withContext(Dispatchers.IO) {
+            val src = loadCloudThumb(backend, albumDir, item) ?: return@withContext null
+            val degrees = ((rotate % 360) + 360) % 360
+            if (degrees == 0) return@withContext src
+            try {
+                val matrix = android.graphics.Matrix().apply { postRotate(degrees.toFloat()) }
+                Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+            } catch (_: Throwable) {
+                src
+            }
+        }
+        attempted = true
+    }
+    val bmp = bitmap
+    when {
+        bmp != null -> Image(
+            bitmap = bmp.asImageBitmap(),
+            contentDescription = item.displayName(),
+            contentScale = if (fill) ContentScale.Crop else ContentScale.Fit,
+            modifier = modifier
+        )
+        attempted -> Box(
+            modifier = modifier.background(Color.LightGray),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("—", color = Color.White.copy(alpha = 0.4f), fontSize = 16.sp)
+        }
+        else -> Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                color = Color.White.copy(alpha = 0.5f),
+                strokeWidth = 2.dp
+            )
         }
     }
 }
