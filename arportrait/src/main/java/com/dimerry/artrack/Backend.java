@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.Log;
 
+import android.net.Uri;
+import android.text.TextUtils;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -460,6 +462,107 @@ public class Backend {
             return null;
         } catch (Throwable t) {
             Log.w(TAG, "print request failed", t);
+            return "申请失败：" + t.getClass().getSimpleName();
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    public static class PrintLayout {
+        public int width;
+        public int height;
+        public final java.util.ArrayList<PrintSlot> slots = new java.util.ArrayList<>();
+    }
+
+    public static class PrintSlot {
+        public String itemId;
+        public float x, y, w, h;
+        public float cropX, cropY, cropW, cropH;
+        public int rotate;
+    }
+
+    public PrintLayout fetchPrintLayout(String mode, java.util.List<String> itemIds, String paper,
+                                        String idSize, int marginMm) throws Exception {
+        String ids = TextUtils.join(",", itemIds);
+        String path = "/api/v1/print-jobs/layout?mode=" + Uri.encode(mode)
+                + "&items=" + Uri.encode(ids)
+                + "&paper=" + Uri.encode(paper == null ? "6" : paper)
+                + "&size=" + Uri.encode(idSize == null ? "1" : idSize)
+                + "&marginMm=" + marginMm
+                + "&borderCustom=false&borderText=&borderFont=sans&borderSize=100";
+        HttpURLConnection c = open(base(), path, "GET", true);
+        try {
+            String text = readAll(c.getInputStream());
+            JSONObject json = safeJson(text);
+            PrintLayout out = new PrintLayout();
+            out.width = json.optInt("width", 0);
+            out.height = json.optInt("height", 0);
+            JSONArray arr = json.optJSONArray("slots");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    PrintSlot s = new PrintSlot();
+                    s.itemId = o.optString("itemId", "");
+                    s.x = (float) o.optDouble("x", 0);
+                    s.y = (float) o.optDouble("y", 0);
+                    s.w = (float) o.optDouble("w", 0);
+                    s.h = (float) o.optDouble("h", 0);
+                    s.cropX = (float) o.optDouble("cropX", 0);
+                    s.cropY = (float) o.optDouble("cropY", 0);
+                    s.cropW = (float) o.optDouble("cropW", 1);
+                    s.cropH = (float) o.optDouble("cropH", 1);
+                    s.rotate = o.optInt("rotate", 0);
+                    out.slots.add(s);
+                }
+            }
+            return out;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    public String submitPrintJob(String mode, java.util.List<String> itemIds, String paper,
+                                 String idSize, int marginMm, int copies, String note) {
+        HttpURLConnection c = null;
+        try {
+            JSONObject body = new JSONObject();
+            JSONArray arr = new JSONArray();
+            for (String id : itemIds) arr.put(id);
+            body.put("items", arr);
+            body.put("copies", Math.max(1, copies));
+            body.put("paper", paper == null ? "6" : paper);
+            body.put("marginMm", marginMm);
+            body.put("note", note == null ? "" : note);
+            body.put("borderCustom", false);
+            body.put("borderText", "");
+            body.put("borderFont", "sans");
+            body.put("borderSize", 100);
+
+            String endpoint;
+            if ("idphoto".equals(mode)) {
+                endpoint = "/api/v1/print-jobs/idphoto";
+                body.put("size", idSize == null ? "1" : idSize);
+            } else if ("sheet".equals(mode)) {
+                endpoint = "/api/v1/print-jobs/batch";
+            } else {
+                // single photo
+                if (itemIds.isEmpty()) return "未选择照片";
+                return requestPrint(itemIds.get(0), note);
+            }
+            c = open(base(), endpoint, "POST", true);
+            c.setRequestProperty("Content-Type", "application/json");
+            byte[] payload = body.toString().getBytes(Charset.forName("UTF-8"));
+            c.setFixedLengthStreamingMode(payload.length);
+            try (OutputStream os = c.getOutputStream()) { os.write(payload); }
+            int code = c.getResponseCode();
+            String text = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+            JSONObject json = safeJson(text);
+            captureCsrf(json);
+            if (code >= 400) return errOf(json, "申请失败 HTTP " + code);
+            return null;
+        } catch (Throwable t) {
+            Log.w(TAG, "print submit failed", t);
             return "申请失败：" + t.getClass().getSimpleName();
         } finally {
             if (c != null) c.disconnect();

@@ -1595,8 +1595,68 @@ object AppIcons {
             }
         }
 
-}
 
+
+    val IdPhoto: ImageVector
+        get() {
+            _idPhoto?.let { return it }
+            return ImageVector.Builder(
+                name = "AppIcons.IdPhoto",
+                defaultWidth = 24.dp,
+                defaultHeight = 24.dp,
+                viewportWidth = 24f,
+                viewportHeight = 24f,
+            ).apply {
+                addPath(
+                    pathData = addPathNodes(
+                        "M3 5h6v2H5v10h4v2H3V5zm8 2c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm-4 9c0-1.33 2.67-2 4-2s4 .67 4 2v1H7v-1zm9-11h1.5l.5 2H20v2h-2l-.5 2H16l.5-2H14V7h2.5L17 5z"
+                    ),
+                    fill = SolidColor(Color.Black),
+                )
+            }.build().also { _idPhoto = it }
+        }
+
+    val Collage: ImageVector
+        get() {
+            _collage?.let { return it }
+            return ImageVector.Builder(
+                name = "AppIcons.Collage",
+                defaultWidth = 24.dp,
+                defaultHeight = 24.dp,
+                viewportWidth = 24f,
+                viewportHeight = 24f,
+            ).apply {
+                addPath(
+                    pathData = addPathNodes(
+                        "M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z"
+                    ),
+                    fill = SolidColor(Color.Black),
+                )
+            }.build().also { _collage = it }
+        }
+
+    val Print: ImageVector
+        get() {
+            _print?.let { return it }
+            return ImageVector.Builder(
+                name = "AppIcons.Print",
+                defaultWidth = 24.dp,
+                defaultHeight = 24.dp,
+                viewportWidth = 24f,
+                viewportHeight = 24f,
+            ).apply {
+                addPath(
+                    pathData = addPathNodes(
+                        "M19 8H5c-1.66 0-3 1.34-3 3v6h4v4h12v-4h4v-6c0-1.66-1.34-3-3-3zm-3 11H8v-5h8v5zm3-7c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1zm-1-9H6v4h12V3z"
+                    ),
+                    fill = SolidColor(Color.Black),
+                )
+            }.build().also { _print = it }
+        }
+
+private var _idPhoto: ImageVector? = null
+private var _collage: ImageVector? = null
+private var _print: ImageVector? = null
 private var _autoMirroredArrowLeft: ImageVector? = null
 private var _autoMirroredArrowRight: ImageVector? = null
 private var _autoMirroredOutlinedUndo: ImageVector? = null
@@ -1660,3 +1720,4 @@ private var _stabilization: ImageVector? = null
 private var _videocam: ImageVector? = null
 private var _visibility: ImageVector? = null
 private var _visibilityOff: ImageVector? = null
+}

@@ -269,6 +269,7 @@ fun GalleryScreen(
     var cloudSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var cloudDetailIndex by remember { mutableStateOf<Int?>(null) }
     var showCloudDeleteDialog by remember { mutableStateOf(false) }
+    var cloudPrintMode by remember { mutableStateOf<String?>(null) }
     val isCloudSelectionMode = selectedTab == GalleryTab.AR && cloudSelected.isNotEmpty()
 
     fun refreshCloud(showLoading: Boolean = true) {
@@ -497,14 +498,15 @@ fun GalleryScreen(
                                                 tint = Color.White
                                             )
                                         }
-                                        Text(
-                                            text = "打印",
-                                            color = Color.White,
-                                            fontSize = 14.sp,
-                                            modifier = Modifier
-                                                .clickable { printSelectedCloud() }
-                                                .padding(horizontal = 8.dp, vertical = 8.dp)
-                                        )
+                                        IconButton(onClick = { cloudPrintMode = "photo" }, enabled = cloudSelected.isNotEmpty()) {
+                                            Icon(imageVector = AppIcons.Print, contentDescription = "打印", tint = Color.White)
+                                        }
+                                        IconButton(onClick = { cloudPrintMode = "idphoto" }, enabled = cloudSelected.isNotEmpty()) {
+                                            Icon(imageVector = AppIcons.IdPhoto, contentDescription = "证件照打印", tint = Color.White)
+                                        }
+                                        IconButton(onClick = { cloudPrintMode = "sheet" }, enabled = cloudSelected.size >= 2) {
+                                            Icon(imageVector = AppIcons.Collage, contentDescription = "拼版打印", tint = Color.White)
+                                        }
                                         IconButton(onClick = { showCloudDeleteDialog = true }) {
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
@@ -974,6 +976,26 @@ fun GalleryScreen(
             onDownload = { AestheticModelManager.download(context, aestheticModelSource) },
             onDismiss = { pendingShowAestheticScores = false }
         )
+    }
+
+    val printMode = cloudPrintMode
+    if (printMode != null && selectedTab == GalleryTab.AR) {
+        val selectedCloudItems = cloudItems.filter { cloudSelected.contains(it.id) }
+        if (selectedCloudItems.isNotEmpty()) {
+            CloudPrintPreviewDialog(
+                mode = printMode,
+                items = selectedCloudItems,
+                backend = cloudBackend,
+                albumDir = cloudAlbumDir,
+                onDismiss = { cloudPrintMode = null },
+                onSubmitted = {
+                    cloudPrintMode = null
+                    cloudSelected = emptySet()
+                }
+            )
+        } else {
+            cloudPrintMode = null
+        }
     }
 
     if (showCloudDeleteDialog) {
