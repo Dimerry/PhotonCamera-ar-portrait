@@ -59,27 +59,27 @@ public final class ModeKit {
     }
 
     public static int bg(Context c) {
-        return dark(c) ? Color.parseColor("#0E1014") : Color.parseColor("#F4F5F7");
+        return dark(c) ? Color.parseColor("#151515") : Color.parseColor("#F6F6F7");
     }
 
     public static int card(Context c) {
-        return dark(c) ? Color.parseColor("#171B21") : Color.parseColor("#FFFFFF");
+        return dark(c) ? Color.parseColor("#1F1F1F") : Color.parseColor("#FFFFFF");
     }
 
     public static int text(Context c) {
-        return dark(c) ? Color.parseColor("#F3F6F9") : Color.parseColor("#14171C");
+        return dark(c) ? Color.parseColor("#F2F2F2") : Color.parseColor("#14171C");
     }
 
     public static int sub(Context c) {
-        return dark(c) ? Color.parseColor("#98A2B3") : Color.parseColor("#6B7280");
+        return dark(c) ? Color.parseColor("#A0A0A0") : Color.parseColor("#6B7280");
     }
 
     public static int line(Context c) {
-        return dark(c) ? Color.parseColor("#242A34") : Color.parseColor("#E4E7EC");
+        return dark(c) ? Color.parseColor("#2C2C2C") : Color.parseColor("#E4E7EC");
     }
 
     public static int accent(Context c) {
-        return dark(c) ? Color.parseColor("#22D3EE") : Color.parseColor("#0E7490");
+        return dark(c) ? Color.parseColor("#FF9A3D") : Color.parseColor("#D96A00");
     }
 
     public static int danger(Context c) {

@@ -146,7 +146,12 @@ fun ZoomControlBar(
         }
     }
 
-    // 当前镜头的变焦范围：选择镜头后只在这个范围内缩放，不再自动切换镜头
+    val lensChoices = remember(availableCameras, currentCamera) {
+        buildLensChoices(availableCameras, currentCamera)
+    }
+
+    // 当前镜头的变焦范围：选择镜头后只在这个范围内缩放，不再自动切换镜头。
+    // 焦段起点=本镜头最小焦距，终点=下一颗镜头起点（最后一颗用自身最大焦距）。
     val cameraIntrinsic = currentCamera?.displayIntrinsicZoomRatio
         ?.takeIf { it > 0f }
         ?: currentCamera?.intrinsicZoomRatio?.takeIf { it > 0f }
@@ -154,8 +159,21 @@ fun ZoomControlBar(
     val minZoom = remember(currentCamera) {
         currentCamera?.let { it.minZoom * cameraIntrinsic } ?: 1f
     }
-    val maxZoom = remember(currentCamera) {
+    val physicalMaxZoom = remember(currentCamera) {
         currentCamera?.let { it.maxZoom * cameraIntrinsic } ?: 1f
+    }
+    val maxZoom = remember(currentCamera, lensChoices, physicalMaxZoom) {
+        val currentIndex = lensChoices.indexOfFirst { it.camera.cameraId == currentCamera?.cameraId }
+        val nextStart = lensChoices
+            .getOrNull(currentIndex + 1)
+            ?.camera
+            ?.displayIntrinsicZoomRatio
+            ?.takeIf { it > 0f }
+        when {
+            currentCamera == null -> 1f
+            nextStart != null -> minOf(physicalMaxZoom, nextStart)
+            else -> physicalMaxZoom
+        }
     }
 
     // 当前镜头的 35mm 等效焦距基准
@@ -168,10 +186,6 @@ fun ZoomControlBar(
     val cameraFocalBase = currentCamera?.focalLength35mmEquivalent
         ?.takeIf { it > 0f }
         ?: (mainFocal * cameraIntrinsic / mainIntrinsic)
-
-    val lensChoices = remember(availableCameras, currentCamera) {
-        buildLensChoices(availableCameras, currentCamera)
-    }
 
     // 根据当前相机计算变焦档位，并限制在当前镜头的焦距段内
     val customFocalLengths by preferenceValue { it.customFocalLengths }
@@ -637,17 +651,17 @@ private fun ZoomContinuousRuler(
             focal += minorFocalStep
         }
 
-        // 当前焦距指示器：沿用原设计的竖直强调线，只是随所选镜头的焦距段移动
+        // 当前焦距指示器：随缩放沿焦距环移动
         val centerX = zoomToX(safeZoom)
         drawCircle(
-            color = accentColor.copy(alpha = 0.18f),
-            center = Offset(centerX, height / 2f),
-            radius = 9.dp.toPx()
+            color = accentColor.copy(alpha = 0.2f),
+            center = Offset(centerX, height - 6.dp.toPx()),
+            radius = 8.dp.toPx()
         )
         drawRect(
             color = accentColor,
-            topLeft = Offset(centerX - 0.75.dp.toPx(), 0f),
-            size = Size(1.5.dp.toPx(), height)
+            topLeft = Offset(centerX - 1.dp.toPx(), height - 15.dp.toPx()),
+            size = Size(2.dp.toPx(), 15.dp.toPx())
         )
     }
 }
