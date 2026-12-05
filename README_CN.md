@@ -1,63 +1,167 @@
-# Photon Camera
+# 光子相机 AR版
 
 [English](./README_EN.md) | [简体中文](./README_CN.md) | [日本語](./README_JA.md)
 
-[![Google Play](https://img.shields.io/badge/Google%20Play-Get%20it%20on-green?logo=google-play&logoColor=white)](https://play.google.com/store/apps/details?id=com.hinnka.mycamera)
+光子相机 AR版是 Photon Camera 的 Android 分支。它保留原项目的静态摄影、LUT 与计算摄影能力，
+并加入一套可自托管的「AR 相册」：把照片打印成目标卡片，用相机对准纸面即可识别，
+并让对应视频贴着纸面播放。
 
-Photon Camera 是一款专注于静态摄影的开源 Android 相机应用，旨在模拟现代数码无反相机的操作手感与画质表现。
+> 云端功能需要一个 ar-portrait 服务端；应用默认不连接任何服务器。
 
-## 🌟 核心特性
+## ✨ AR 相册
+
+### 目标扫描与视频叠加
+
+- **原生集成**：相机顶栏的扫描按钮直接进入扫描模式，复用当前相机与预览 YUV 管线，
+  不另开相机，也不再维护第二套独立扫描界面。
+- **TraceAR 内核**：识别、跟踪与 6DoF 位姿由 vendored TraceAR Rust 核心（0.2.1，MIT）
+  通过 JNI 完成。分析帧只更新位姿；渲染线程每个 vsync 投影一次，
+  追踪框与叠加视频共用同一组四角。
+- **稳定叠加**：640 长边分析帧；短暂丢帧保持 260ms，视频隐藏后保留 2.5s 解码窗口，
+  减少闪烁与重新起播的跳变。
+- **追踪框三态**：关闭 / 开启 / 仅追踪框，可在「设置 → AR 相册 → 追踪框」切换。
+- **离线扫描**：目标库、编译缓存与叠加视频保存在本机；新增或更新目标前先同步目标库。
+- **轻量链路**：旧的 OpenCV / ORB / 光流 / QuadSmoother / 陀螺仪预测链路已移除，
+  位姿滤波与投影全部由 TraceAR 内核和 `TracearPose` 负责。
+
+### 云端相册
+
+- **自建服务端**：登录 ar-portrait 服务端（API v1）后浏览、上传、下载、重命名、
+  删除，并可从回收站恢复。
+- **视频作品**：为照片上传或替换 AR 视频，查看转码状态（处理中 / 可用 / 失败）并播放。
+- **打印**：单张、拼版与证件照打印预览，并把打印申请提交到服务端打印队列。
+- **家庭**：创建家庭组并共享照片。
+- **目标库同步**：把云端照片与 AR 视频下载到本机，供离线扫描。
+- **安全边界**：服务器地址与账号由用户填写；局域网自签 HTTPS 的放宽只作用于
+  AR 客户端自己的请求，不改变进程内其它 HTTPS 连接。
+
+## 🌟 相机能力
 
 ### 1. 极致的 LUT 支持
-* **全格式兼容**：支持 `.cube`、`.png` (Halfs/Fulls) 及 `.xmp` 配置文件的导入与应用。
-* **实时预览**：高性能着色器实现实时 LUT 滤镜预览，所见即所得。
-* **自定义导入**：支持用户自行导入个性化 LUT 库，打造专属色彩风格。
 
-### 2. 深度色彩配方 (Color Recipes)
+- **全格式兼容**：支持 `.cube`、`.png`（Halfs / Fulls）及 `.xmp` 配置文件的导入与应用。
+- **实时预览**：高性能着色器实现实时 LUT 滤镜预览，所见即所得。
+- **自定义导入**：支持用户自行导入个性化 LUT 库，打造专属色彩风格。
+
+### 2. 深度色彩配方（Color Recipes）
+
 基于专业摄影逻辑的色彩调整系统，支持多维度的参数精调：
-* **基础调整**：曝光、对比度、高光、阴影、饱和度、色温、色调。
-* **艺术效果**：色彩效果、晕影、颗粒、褪色、留银冲洗 (Bleach Bypass)。
-* **进阶滤镜**：**HDF** (高光扩散滤镜)、色散、噪点、低像素风格。
 
-### 3. 动图 (Motion Photos)
-* **全网唯一**：针对 Android 多厂商 (小米、三星、Pixel 等) 进行深度适配的开源动图方案。
-* **动态瞬间**：在拍摄照片的同时记录精彩的短视频片段。
+- **基础调整**：曝光、对比度、高光、阴影、饱和度、色温、色调。
+- **艺术效果**：色彩效果、晕影、颗粒、褪色、留银冲洗（Bleach Bypass）。
+- **进阶滤镜**：**HDF**（高光扩散滤镜）、色散、噪点、低像素风格。
+
+### 3. 动图（Motion Photos）
+
+- **多厂商适配**：针对 Android 多厂商（小米、三星、Pixel 等）进行深度适配的开源动图方案。
+- **动态瞬间**：在拍摄照片的同时记录精彩的短视频片段。
 
 ### 4. 高速连拍
-* **性能爆发**：支持高速、无上限数量限制的连拍模式。
-* **实时处理**：支持连拍状态下实时挂载并应用 LUT 滤镜。
 
-### 5. 多帧合成与超分辨率 (Computational Photography)
-* **画质增强**：通过多帧堆栈合成，显著提升照片的画质表现。
-* **降噪技术**：具备一定的降噪效果，并在不断优化中。
+- **性能爆发**：支持高速、无上限数量限制的连拍模式。
+- **实时处理**：支持连拍状态下实时挂载并应用 LUT 滤镜。
+
+### 5. 多帧合成与超分辨率（Computational Photography）
+
+- **画质增强**：通过多帧堆栈合成，显著提升照片的画质表现。
+- **降噪技术**：具备有效的降噪效果，并在持续优化中。
 
 ### 6. 大光圈虚化
-* **AI 驱动**：使用 **Depth Anything V2** 本地深度检测模型。
-* **精准测距**：提供较为准确的深度信息检测，实现自然的虚化过渡效果（持续优化中）。
-* **按需下载**：模型不随安装包内置，首次启用虚拟光圈时由应用提示下载并校验。
 
-### 7. 幻影模式 (Phantom Mode)
-* **画质飞跃**：直接调用系统相机进行采集，通过挂载 Photon Camera 的 LUT 引擎，完美绕过第三方相机 API 画面质量差、锐化过度的问题。
+- **AI 驱动**：使用 **Depth Anything V2** 本地深度检测模型。
+- **精准测距**：提供较为准确的深度信息检测，实现自然的虚化过渡效果（持续优化中）。
+- **按需下载**：模型不随安装包内置，首次启用虚拟光圈时由应用提示下载并校验。
 
-### 8. AI 仿色 (AI Color Simulation)
-* **智能色彩提取**：利用 **Google Nano Banana 2** 技术，通过分析样张快速还原并提取色彩信息，生成专属 LUT 滤镜。
+### 7. 幻影模式（Phantom Mode）
+
+- **画质飞跃**：直接调用系统相机进行采集，通过挂载 Photon Camera 的 LUT 引擎，
+  绕过第三方相机 API 画面质量差、锐化过度的问题。
+
+### 8. AI 仿色（AI Color Simulation）
+
+- **智能色彩提取**：利用 **Google Nano Banana 2** 技术，通过分析样张快速还原并提取色彩信息，
+  生成专属 LUT 滤镜。
 
 ## 🛠️ 技术框架
-* **UI**: Jetpack Compose
-* **相机底层**: Camera2 API
-* **最低版本**: Android 11+ (minSdk 30)
 
-## 🤝 贡献与反馈
-本项目欢迎各种形式的贡献！如果你有任何问题或建议，请提交 Issue。
+- **UI**：Jetpack Compose
+- **相机**：Camera2 API（minSdk 30 / targetSdk 36）
+- **识别与位姿**：TraceAR Rust 核心 + JNI
+- **AR 相册**：独立 `arportrait` library 模块（Kotlin / Java）
+- **构建**：Gradle + CMake + NDK 29
+
+## 🔧 构建
+
+### 环境
+
+- JDK 17 或更高（CI 使用 21）
+- Android SDK 36、NDK 29、CMake
+- Rust 工具链与 Android target：
+
+  ```bash
+  rustup target add aarch64-linux-android
+  ```
+
+- 主机 C 工具链（`cc` / `gcc`，Cargo 链接 build script 时需要）
+
+`tools/env.sh` 默认把工具链定位到 `$HOME/android-toolchain`；
+路径不同时修改脚本，或先导出 `ANDROID_TOOLCHAIN` / `ANDROID_HOME`。
+
+### 调试构建
+
+```bash
+source tools/env.sh
+./gradlew assembleDefaultDebug
+```
+
+TraceAR 的 `.so` 由 Gradle 的 `:arportrait:buildTracearNative` 在 `preBuild` 阶段按需编译，
+产物在 `arportrait/src/main/jniLibs/arm64-v8a/libtracear.so`，不入库。
+
+### Release 构建
+
+```bash
+./gradlew assembleDefaultRelease
+```
+
+签名参数通过 `RELEASE_STORE_FILE`、`RELEASE_STORE_PASSWORD`、`RELEASE_KEY_ALIAS`、
+`RELEASE_KEY_PASSWORD` 注入；CI 示例见 `.github/workflows/android-build.yml`。
+
+### 测试
+
+```bash
+bash tools/test-tracear-host.sh
+(cd native/tracear-core && cargo test --release)
+```
+
+第一条命令在桌面上跑合成帧（目标编译、识别与跟踪），第二条跑 vendored 上游内核测试。
+改识别或位姿代码后，再用真实打印照片在扫描模式里做回归。
+
+## 📁 目录结构
+
+- `app/`：相机 UI、Camera2 管线、扫描模式宿主（`ScanModeController`）
+- `arportrait/`：AR 相册、云端客户端、目标库与 TraceAR 胶水层
+- `native/`：TraceAR Rust 核心（vendored）与 JNI 桥
+- `docs/`、`doc/`：渲染、RAW、算法与第三方组件调研文档
+
+## 🔐 数据与隐私
+
+- 应用不内置公共云服务；云端地址、账号与 CSRF 会话只保存在本机。
+- 目标照片、叠加视频、云相册缓存、运行日志与 AR 登录态不进入 Android 云备份 / 设备迁移。
+- 扫描帧只在本机内存中处理，不上传相机预览。
 
 ## 📄 许可证
-除仓库中已单独注明许可的第三方组件、模型、字体、LUT 与其他素材外，Photon Camera 的项目源代码采用 [Apache License 2.0](./LICENSE) 许可。
 
-## 💰 捐赠
-如果你觉得这个项目对你有帮助，欢迎请作者打赏一杯咖啡！
+- Photon Camera 源代码：[Apache License 2.0](./LICENSE)
+- `arportrait/` 移植模块：[MIT](./arportrait/LICENSE-AR-PORTRAIT)
+- `native/tracear-core/`（TraceAR 0.2.1）：[MIT](./native/tracear-core/LICENSE)
+- 第三方组件、模型、字体、LUT 与素材各自遵循仓库中的许可说明。
 
-<img src="./doc/alipay_qr.webp" width="300" alt="Alipay QR Code">
+## 🙏 致谢
 
-## 交流
+- **Photon Camera**：相机、LUT 与计算摄影管线
+- **TraceAR**：平面目标识别、跟踪与 6DoF 位姿（<https://github.com/CagKebabi/TraceAR>）
+- **ar-portrait**：AR 相册服务端与 Android 移植基础
 
-QQ群(光子相机): 569605452
+## 🤝 反馈
+
+欢迎提交 Issue 或 Pull Request：<https://github.com/Dimerry/PhotonCamera-ar-portrait>
