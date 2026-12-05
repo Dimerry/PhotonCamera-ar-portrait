@@ -1603,11 +1603,6 @@
     <string name="settings_ar_family_description">Create a family and share photos</string>
     <string name="settings_ar_sync_targets">Sync Target Library</string>
     <string name="settings_ar_sync_targets_description">Download target photos and AR videos</string>
-    <string name="settings_ar_gyro_predict">Gyro Compensation</string>
-    <string name="settings_ar_gyro_predict_on">On · steadier corners when panning</string>
-    <string name="settings_ar_gyro_predict_off">Off</string>
-    <string name="settings_ar_predict_span">Compensation Strength</string>
-    <string name="settings_ar_predict_span_value">%1$d ms</string>
     <string name="settings_ar_border_mode">Tracking Box</string>
     <string name="settings_ar_border_off">Off</string>
     <string name="settings_ar_border_on">On</string>

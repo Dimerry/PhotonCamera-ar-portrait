@@ -1,21 +1,19 @@
 package com.dimerry.artrack
 
 import android.content.Context
-import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Log
-import org.opencv.android.OpenCVLoader
-import org.opencv.core.CvType
-import org.opencv.core.Mat
-import org.opencv.imgproc.Imgproc
-import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Photon Camera 侧的扫描引擎：复用 ar-portrait 的 TargetStore / FeatureMatcher / TrackerEngine，
- * 只接收 Photon Camera 预览管线里的 Y 平面帧，不另开相机。
+ * Photon Camera 侧的扫描引擎：复用 ar-portrait 的 TargetStore / TracearScanner /
+ * TracearPose，只接收 Photon Camera 预览管线里的 Y 平面帧，不另开相机。
+ *
+ * <p>识别、跟踪与 6DoF 位姿全部在 TraceAR 的 Rust 核心里完成（JNI），
+ * 这里只做「目标库编译 → 一帧进、一帧结果出 → 位姿投影」的胶水。
+ * 旧的 OpenCV / ORB / LK / QuadSmoother / 陀螺仪链路已移除。</p>
  */
 class ScanEngine(
     context: Context,
@@ -24,8 +22,24 @@ class ScanEngine(
     interface Listener {
         fun onReady()
         fun onStatus(text: String)
-        fun onResult(result: FeatureMatcher.ScanResult?, matcherReady: Boolean)
+        fun onResult(result: ScanResult?)
     }
+
+    /** 供 UI 消费的一帧结果；位姿细节留在引擎内部，渲染通过 [project] 取四角。 */
+    data class ScanResult(
+        val storeIdx: Int,
+        val tracked: Boolean,
+        val status: Int,
+        val quality: Float,
+        val inliers: Int,
+        val matches: Int,
+        val weak: Boolean,
+        val targetAspect: Float,
+        val engineReady: Boolean,
+        val poseValid: Boolean,
+        val tsMs: Long,
+        val poseMs: Long,
+    )
 
     private data class Frame(
         val y: ByteArray,
@@ -40,19 +54,18 @@ class ScanEngine(
     private val running = AtomicBoolean(true)
     private val ready = AtomicBoolean(false)
     private val queue = ArrayBlockingQueue<Frame>(1)
-    private val engineLock = Any()
-    private val preferred = AtomicInteger(-1)
+    private val poseLock = Any()
+    private val scanner = TracearScanner(store)
+    private val pose = TracearPose()
 
     /** 最新分析帧的平均亮度，视频叠加层用它做曝光匹配。 */
     @Volatile var sceneLuma: Float = 0f
         private set
 
-    @Volatile private var matcher: FeatureMatcher? = null
-    @Volatile private var engine: TrackerEngine? = null
-    @Volatile private var matcherLoading = true
-    @Volatile private var matcherLoadDone = 0
-    @Volatile private var matcherLoadTotal = 0
-    @Volatile private var matcherGen = 0
+    @Volatile private var building = false
+    @Volatile private var buildDone = 0
+    @Volatile private var buildTotal = 0
+    @Volatile private var buildGen = 0
 
     private val worker = Thread({ runWorker() }, "photon-scan-engine").apply { isDaemon = true }
     private val builderThread = Thread({ buildLibrary() }, "photon-scan-library").apply { isDaemon = true }
@@ -68,12 +81,13 @@ class ScanEngine(
         queue.offer(Frame(y, width, height, rotation, tsMs))
     }
 
-    fun setPreferred(idx: Int) {
-        preferred.set(idx)
-        engine?.matcher()?.let { /* keep API parity; preferred is applied per frame */ }
-    }
+    fun targetCount(): Int = scanner.markerCount()
 
-    fun targetCount(): Int = matcher?.targetCount() ?: 0
+    fun isBuilding(): Boolean = building
+
+    fun buildDone(): Int = buildDone
+
+    fun buildTotal(): Int = buildTotal
 
     fun targetName(idx: Int): String = try { store.name(idx) } catch (_: Throwable) { "" }
 
@@ -81,40 +95,53 @@ class ScanEngine(
 
     fun remoteId(idx: Int): String? = try { store.remoteId(idx) } catch (_: Throwable) { null }
 
-    fun reloadLibrary() {
-        if (matcherLoading) return
-        builderThread.interrupt()
-        // 重新走一次构建流程；旧线程会在 gen 校验后自行退出。
-        matcherGen++
-        matcherLoading = true
-        matcherLoadDone = 0
-        matcherLoadTotal = store.size()
-        Thread({ buildLibrary() }, "photon-scan-library-reload").apply { isDaemon = true }.start()
+    fun isPoseValid(): Boolean = synchronized(poseLock) { pose.isValid() }
+
+    fun resetPose() {
+        synchronized(poseLock) { pose.reset() }
+    }
+
+    /**
+     * 把当前 6DoF 位姿按显示时刻外推，再投影成 View 坐标四角（TL,TR,BR,BL）。
+     * 每个 vsync 只调用一次，和 ar-portrait 的 `poseAt` 语义一致。
+     */
+    fun project(nowMs: Long, viewW: Int, viewH: Int, mirror: Boolean, out: FloatArray): Boolean {
+        if (out.size < 8) return false
+        synchronized(poseLock) {
+            if (!pose.isValid()) return false
+            val fw = pose.frameW()
+            val fh = pose.frameH()
+            if (fw <= 0 || fh <= 0 || viewW <= 0 || viewH <= 0) return false
+            val scale = maxOf(viewW.toFloat() / fw, viewH.toFloat() / fh)
+            val dx = (viewW - fw * scale) / 2f
+            val dy = (viewH - fh * scale) / 2f
+            return pose.project(nowMs, scale, dx, dy, mirror, out)
+        }
     }
 
     fun release() {
         running.set(false)
-        matcherGen++
+        buildGen++
         worker.interrupt()
         builderThread.interrupt()
         queue.clear()
         try {
-            worker.join(800)
+            worker.join(2000)
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
-        synchronized(engineLock) {
-            val m = matcher
-            if (m != null) {
-                try { m.clearTargets() } catch (_: Throwable) {}
-            }
-            engine?.release()
-            matcher = null
-            engine = null
+        synchronized(poseLock) { pose.reset() }
+        if (worker.isAlive) {
+            // 分析线程还卡在 native 里时不要销毁句柄，宁可泄漏到进程结束也不要 use-after-free。
+            Log.w(TAG, "worker still alive; skip tracear release")
+        } else {
+            scanner.release()
         }
     }
 
     private fun runWorker() {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY)
+        var frameCount = 0
         while (running.get()) {
             val frame = try {
                 queue.take()
@@ -123,7 +150,14 @@ class ScanEngine(
             }
             if (!ready.get()) continue
             try {
+                scanner.ensureBuilt()
+                if (scanner.isBuilding() && frameCount % 15 == 0) {
+                    buildDone = scanner.buildDone()
+                    buildTotal = scanner.buildTotal()
+                    listener.onStatus("目标加载 $buildDone/$buildTotal")
+                }
                 process(frame)
+                frameCount++
             } catch (t: Throwable) {
                 Log.w(TAG, "scan frame failed", t)
             }
@@ -131,12 +165,6 @@ class ScanEngine(
     }
 
     private fun process(frame: Frame) {
-        synchronized(engineLock) {
-            processLocked(frame)
-        }
-    }
-
-    private fun processLocked(frame: Frame) {
         var sum = 0L
         var count = 0
         val lumaStep = maxOf(1, frame.y.size / 4096)
@@ -148,44 +176,44 @@ class ScanEngine(
         }
         if (count > 0) sceneLuma = sum.toFloat() / count
 
-        val en = engine ?: return
-        val src = Mat(frame.height, frame.width, CvType.CV_8UC1)
-        try {
-            src.put(0, 0, frame.y)
-            val maxSide = maxOf(frame.width, frame.height)
-            if (maxSide > 960) {
-                val scale = 960.0 / maxSide
-                val dst = Mat()
-                try {
-                    Imgproc.resize(src, dst, org.opencv.core.Size(), scale, scale, Imgproc.INTER_AREA)
-                    val sr = en.process(dst, frame.rotation, frame.tsMs, preferred.get(),
-                        en.searchBudget(preferred.get(), frame.tsMs))
-                    deliver(sr)
-                } finally {
-                    dst.release()
-                }
-            } else {
-                val sr = en.process(src, frame.rotation, frame.tsMs, preferred.get(),
-                    en.searchBudget(preferred.get(), frame.tsMs))
-                deliver(sr)
-            }
-        } finally {
-            src.release()
+        // 交付时刻 = 分析帧开始处理时刻（对齐 ar-portrait 的 msg.timestamp 语义）：
+        // 渲染期外推补偿的是采集→分析开始之间的管线延迟，不重复补偿本次 native 耗时。
+        val poseMs = SystemClock.elapsedRealtime()
+        val sr = scanner.scanY(frame.y, frame.width, frame.height, frame.rotation, frame.tsMs)
+        if (sr == null) {
+            listener.onResult(null)
+            return
         }
-    }
-
-    private fun deliver(sr: FeatureMatcher.ScanResult) {
-        if (sr.storeIdx >= 0) preferred.set(sr.storeIdx)
-        listener.onResult(sr, true)
+        if (sr.engineReady) {
+            sr.poseMs = poseMs
+            synchronized(poseLock) { pose.update(sr) }
+        }
+        listener.onResult(
+            ScanResult(
+                storeIdx = sr.storeIdx,
+                tracked = sr.tracked,
+                status = sr.status,
+                quality = sr.quality,
+                inliers = sr.result.inliers,
+                matches = sr.result.matches,
+                weak = sr.quality < WEAK_QUALITY,
+                targetAspect = sr.targetAspect,
+                engineReady = sr.engineReady,
+                poseValid = sr.poseValid,
+                tsMs = sr.tsMs,
+                poseMs = sr.poseMs,
+            ),
+        )
     }
 
     private fun buildLibrary() {
+        if (!TracearScanner.available()) {
+            listener.onStatus("TraceAR native 未加载")
+            return
+        }
+        val gen = ++buildGen
+        building = true
         try {
-            if (!OpenCVLoader.initLocal()) {
-                listener.onStatus("OpenCV 初始化失败")
-                return
-            }
-            val gen = ++matcherGen
             // 云端已登录时先补齐本地目标库；离线/未登录就直接用本地已有目标。
             try {
                 val cloud = Backend(appContext)
@@ -198,116 +226,52 @@ class ScanEngine(
             } catch (t: Throwable) {
                 Log.w(TAG, "target cloud sync failed", t)
             }
-            if (!running.get()) return
+            if (!running.get() || gen != buildGen) return
             store.reload()
-            val n = store.size()
-            val tp = TrackParams()
-            tp.idleAfterMs = 0
-            val fm = FeatureMatcher(tp)
-            val en = TrackerEngine(tp, fm)
-            matcher = fm
-            engine = en
-            matcherLoadTotal = n
-            matcherLoadDone = 0
-            matcherLoading = true
-            listener.onStatus(if (n == 0) "目标库为空 · 请先同步云端作品" else "目标加载 0/$n")
-            if (n == 0) {
-                matcherLoading = false
-                ready.set(true)
-                listener.onReady()
-                return
-            }
-            val cacheKey = TargetCache.key(fm.params())
-            val order = buildLoadOrder(n)
-            val next = AtomicInteger()
-            val done = AtomicInteger()
-            val bad = AtomicInteger()
-            val workers = Runtime.getRuntime().availableProcessors().coerceIn(1, 3).coerceAtMost(3)
-            val latch = CountDownLatch(workers)
-            repeat(workers) {
-                Thread({
-                    val builder = fm.newBuilder()
-                    try {
-                        while (gen == matcherGen && running.get()) {
-                            val pos = next.getAndIncrement()
-                            if (pos >= order.size) break
-                            val idx = order[pos]
-                            var target: FeatureMatcher.Target? = null
-                            val src = store.fileFor(idx)
-                            val cache = src?.let { store.orbCacheFile(it.name) }
-                            if (src != null && cache != null) {
-                                target = TargetCache.load(cache, src, cacheKey)
-                                if (target == null) {
-                                    val bmp: Bitmap? = store.loadForMatcher(idx)
-                                    if (bmp != null) {
-                                        val gray = Mats.gray(bmp, 960)
-                                        bmp.recycle()
-                                        if (gray != null) {
-                                            target = builder.build(gray)
-                                            gray.release()
-                                            if (target != null) TargetCache.save(cache, src, cacheKey, target)
-                                        }
-                                    }
-                                }
-                            }
-                            if (target != null) {
-                                fm.addBuilt(target, store.name(idx), idx)
-                            } else {
-                                bad.incrementAndGet()
-                            }
-                            val d = done.incrementAndGet()
-                            matcherLoadDone = d
-                            listener.onStatus("目标加载 $d/$n")
-                        }
-                    } catch (_: InterruptedException) {
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "target build failed", t)
-                    } finally {
-                        builder.release()
-                        latch.countDown()
+            scanner.invalidate()
+            scanner.ensureBuilt()
+            var lastStatus = ""
+            while (running.get() && gen == buildGen) {
+                if (scanner.isReady()) {
+                    buildDone = scanner.buildDone()
+                    buildTotal = scanner.buildTotal()
+                    building = false
+                    ready.set(true)
+                    listener.onReady()
+                    return
+                }
+                if (scanner.isBuilding()) {
+                    buildDone = scanner.buildDone()
+                    buildTotal = scanner.buildTotal()
+                    val text = "目标加载 $buildDone/$buildTotal"
+                    if (text != lastStatus) {
+                        lastStatus = text
+                        listener.onStatus(text)
                     }
-                }, "photon-scan-target-$it").apply { isDaemon = true }.start()
+                } else {
+                    // 编译已结束但没有可用标记（空库/目标图全部解码失败）：
+                    // 停在稳定态，等目标库版本变化再重建，避免原地反复重试。
+                    buildDone = scanner.buildDone()
+                    buildTotal = scanner.buildTotal()
+                    building = false
+                    ready.set(true)
+                    listener.onReady()
+                    return
+                }
+                Thread.sleep(100)
             }
-            latch.await()
-            if (!running.get() || gen != matcherGen) return
-            fm.setRecent(store.recentIndices())
-            store.pruneOrbCache()
-            matcherLoading = false
-            matcherLoadTotal = 0
-            ready.set(true)
-            if (bad.get() > 0) {
-                listener.onStatus("目标加载完成 · ${fm.targetCount()} 个可用")
-            }
-            listener.onReady()
+        } catch (_: InterruptedException) {
         } catch (t: Throwable) {
             Log.e(TAG, "scan engine init failed", t)
-            matcherLoading = false
             listener.onStatus("扫描引擎初始化失败")
+        } finally {
+            if (gen == buildGen) building = false
         }
-    }
-
-    private fun buildLoadOrder(n: Int): IntArray {
-        val order = IntArray(n)
-        val used = BooleanArray(n)
-        var k = 0
-        val cur = preferred.get()
-        if (cur in 0 until n) {
-            order[k++] = cur
-            used[cur] = true
-        }
-        for (idx in store.recentIndices()) {
-            if (idx in 0 until n && !used[idx]) {
-                order[k++] = idx
-                used[idx] = true
-            }
-        }
-        for (i in 0 until n) {
-            if (!used[i]) order[k++] = i
-        }
-        return order
     }
 
     companion object {
         private const val TAG = "PhotonScan"
+        /** TraceAR 的 quality（n_good/n_total 的滤波值）低于此值点亮弱信号红点。 */
+        private const val WEAK_QUALITY = 0.35f
     }
 }
