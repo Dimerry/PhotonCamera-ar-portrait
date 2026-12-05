@@ -34,6 +34,8 @@ data class ScanUiState(
     val hit: Boolean = false,
     val inliers: Int = 0,
     val targetName: String = "",
+    /** 识别内点少：独立小红点，不再拼进状态文字里改变胶囊宽度。 */
+    val weakSignal: Boolean = false,
     /** 追踪框三态：关闭时不画框；仅追踪框时只画框不叠视频。 */
     val showBorder: Boolean = true,
     val borderOnly: Boolean = false,
@@ -126,13 +128,16 @@ class ScanModeController(
 
     fun attachVideoView(view: VideoGlView) {
         if (videoView === view) return
-        // 上次进入直连兜底后，回到相机页/再次扫描时重新尝试 GL 合成，
-        // 否则会把“直连+旧四边形”一直带进来，表现就是视频整块变黑。
+        // 设置页/回前台后 Compose 可能重建 VideoGlView。旧 overlay 不能继续
+        // 往已销毁的旧 TextureView 里解码，否则新视图永远是黑的。
+        stopVideo()
         view.setDirectMode(false)
         videoView = view
         view.showVideo(false)
         if (videoOverlay == null) {
             videoOverlay = VideoOverlay().also { it.attach(view) }
+        } else {
+            videoOverlay!!.attach(view)
         }
         view.addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
             view.setViewSize((r - l).coerceAtLeast(1), (b - t).coerceAtLeast(1))
@@ -257,6 +262,7 @@ class ScanModeController(
                 hit = false,
                 inliers = 0,
                 targetName = "",
+                weakSignal = false,
                 showBorder = borderMode != 0,
                 borderOnly = borderMode == 2,
             )
@@ -308,11 +314,12 @@ class ScanModeController(
         }
         val name = engine.targetName(sr.storeIdx)
         ui.value = ui.value.copy(
-            status = "自动识别 · $name" + if (sr.result.inliers < 30) " · 信号弱" else "",
+            status = "自动识别 · $name",
             quad = q,
             hit = true,
             inliers = sr.result.inliers,
             targetName = name,
+            weakSignal = sr.result.inliers < 30,
             showBorder = borderMode != 0,
             borderOnly = borderMode == 2,
         )
