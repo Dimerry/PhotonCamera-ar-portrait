@@ -64,6 +64,7 @@ private val ZoomBarTrackHeight = 32.dp
 private val ZoomBarReadoutHeight = 18.dp
 private val LensSelectorWidth = 90.dp
 private const val ZoomDragSensitivity = 0.0045f
+private const val ZoomRingVisibleRatioRange = 6f
 
 private enum class LensKind {
     ULTRA_WIDE,
@@ -554,20 +555,28 @@ private fun ZoomContinuousRuler(
         val safeMax = maxZoom.coerceAtLeast(safeMin)
         val safeZoom = zoomRatio.coerceIn(safeMin, safeMax)
 
-        val focalMin = focalAt(safeMin, cameraIntrinsic, cameraFocalBase)
-        val focalMax = focalAt(safeMax, cameraIntrinsic, cameraFocalBase)
-
-        val logMin = ln(safeMin.toDouble())
-        val logMax = ln(safeMax.toDouble())
-        val logRange = logMax - logMin
+        // 常驻变焦环：原设计的滚动刻度尺，中心固定、刻度随缩放滚动。
+        val logRangePerPixel = ln(ZoomRingVisibleRatioRange.toDouble()) / width
 
         fun zoomToX(z: Float): Float {
-            if (width <= 0f) return 0f
-            if (abs(logRange) < 1e-6) return width / 2f
+            val safeZ = z.coerceAtLeast(0.0001f)
             return (
-                width * (ln(z.coerceIn(safeMin, safeMax).toDouble()) - logMin) / logRange
+                width / 2f +
+                    ln(safeZ.toDouble() / safeZoom.toDouble()) / logRangePerPixel
                 ).toFloat()
         }
+
+        fun xToZoom(x: Float): Float {
+            return (
+                safeZoom.toDouble() * exp((x - width / 2f) * logRangePerPixel)
+                ).toFloat()
+        }
+
+        val minVisibleZoom = maxOf(xToZoom(0f), safeMin)
+        val maxVisibleZoom = minOf(xToZoom(width), safeMax)
+
+        val focalMin = focalAt(safeMin, cameraIntrinsic, cameraFocalBase)
+        val focalMax = focalAt(safeMax, cameraIntrinsic, cameraFocalBase)
 
         val labelStyle = TextStyle(
             fontSize = 9.sp,
@@ -577,7 +586,7 @@ private fun ZoomContinuousRuler(
             shadow = ViewfinderTextShadow
         )
 
-        // 主刻度：只使用当前镜头真实存在的焦距，不凭空补 12mm 之类的段
+        // 主刻度：只显示当前镜头真实存在的焦距段，不凭空补 12mm 之类的段
         val standardFocals = listOf(
             10f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 35f, 40f, 50f, 70f,
             85f, 100f, 135f, 200f, 250f, 300f, 400f, 500f, 600f, 800f
@@ -594,6 +603,7 @@ private fun ZoomContinuousRuler(
         majorFocals.forEach { focal ->
             val z = zoomForFocal(focal, cameraIntrinsic, cameraFocalBase)
             if (z < safeMin - 0.001f || z > safeMax + 0.001f) return@forEach
+            if (z < minVisibleZoom || z > maxVisibleZoom) return@forEach
             val x = zoomToX(z)
             if (x < 0f || x > width) return@forEach
 
@@ -633,7 +643,9 @@ private fun ZoomContinuousRuler(
         var focal = kotlin.math.floor(focalMin / minorFocalStep) * minorFocalStep
         while (focal <= focalMax) {
             val z = zoomForFocal(focal, cameraIntrinsic, cameraFocalBase)
-            if (z >= safeMin - 0.001f && z <= safeMax + 0.001f) {
+            if (z >= safeMin - 0.001f && z <= safeMax + 0.001f &&
+                z >= minVisibleZoom && z <= maxVisibleZoom
+            ) {
                 val x = zoomToX(z)
                 if (x in 0f..width) {
                     val isMajor = majorFocals.any { abs(it - focal) < minorFocalStep * 0.5f }
@@ -651,8 +663,8 @@ private fun ZoomContinuousRuler(
             focal += minorFocalStep
         }
 
-        // 当前焦距指示器：随缩放沿焦距环移动
-        val centerX = zoomToX(safeZoom)
+        // 中心指示器：原设计
+        val centerX = width / 2f
         drawCircle(
             color = accentColor.copy(alpha = 0.2f),
             center = Offset(centerX, height - 6.dp.toPx()),

@@ -354,6 +354,27 @@ fun GalleryScreen(
         }
     }
 
+    fun printSelectedCloud() {
+        val ids = cloudSelected.toList()
+        if (ids.isEmpty()) return
+        scope.launch {
+            var ok = 0
+            var firstErr: String? = null
+            kotlinx.coroutines.withContext(Dispatchers.IO) {
+                ids.forEach { id ->
+                    val err = try { cloudBackend.requestPrint(id, "") } catch (t: Throwable) { t.message ?: "error" }
+                    if (err == null) ok++ else if (firstErr == null) firstErr = err
+                }
+            }
+            val fail = ids.size - ok
+            Toast.makeText(
+                context,
+                if (fail == 0) "已提交 ${ok} 张打印申请" else "已提交 ${ok} 张，失败 ${fail}${firstErr?.let { "（$it）" } ?: ""}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     val cloudUploadLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(20)
     ) { uris: List<android.net.Uri> ->
@@ -476,6 +497,14 @@ fun GalleryScreen(
                                                 tint = Color.White
                                             )
                                         }
+                                        Text(
+                                            text = "打印",
+                                            color = Color.White,
+                                            fontSize = 14.sp,
+                                            modifier = Modifier
+                                                .clickable { printSelectedCloud() }
+                                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                                        )
                                         IconButton(onClick = { showCloudDeleteDialog = true }) {
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
@@ -486,6 +515,17 @@ fun GalleryScreen(
                                     }
 
                                     tab == GalleryTab.AR -> {
+                                        IconButton(onClick = {
+                                            context.startActivity(
+                                                android.content.Intent(context, com.dimerry.artrack.TrashActivity::class.java)
+                                            )
+                                        }) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "回收站",
+                                                tint = Color.White
+                                            )
+                                        }
                                         IconButton(
                                             enabled = !cloudSyncing,
                                             onClick = { syncCloudTargets() }
@@ -969,7 +1009,8 @@ fun GalleryScreen(
             initialIndex = detailIndex,
             backend = cloudBackend,
             albumDir = cloudAlbumDir,
-            onDismiss = { cloudDetailIndex = null }
+            onDismiss = { cloudDetailIndex = null },
+            onDeleted = { refreshCloud() }
         )
     }
 
