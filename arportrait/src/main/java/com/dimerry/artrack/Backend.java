@@ -91,6 +91,18 @@ public class Backend {
         TRUST_ALL_SSL = sc;
     }
 
+    /**
+     * 仅对 ar-portrait 服务端连接放宽证书校验；同一连接也用于其视频流下载，
+     * 但不会影响进程里其它 HTTPS 请求。
+     */
+    static void applyArTrust(HttpURLConnection c) {
+        if (c instanceof HttpsURLConnection && TRUST_ALL_SSL != null) {
+            HttpsURLConnection h = (HttpsURLConnection) c;
+            h.setSSLSocketFactory(TRUST_ALL_SSL.getSocketFactory());
+            h.setHostnameVerifier((host, session) -> true);
+        }
+    }
+
     /** 云端一条记录 */
     private static String cleanName(String s) {
         if (s == null) return "";
@@ -1734,11 +1746,7 @@ public class Backend {
 
     private HttpURLConnection open(String b, String path, String method, boolean withAuth) throws IOException {
         HttpURLConnection c = (HttpURLConnection) new URL(normalizeBase(b) + path).openConnection();
-        if (c instanceof HttpsURLConnection && TRUST_ALL_SSL != null) {
-            HttpsURLConnection h = (HttpsURLConnection) c;
-            h.setSSLSocketFactory(TRUST_ALL_SSL.getSocketFactory());
-            h.setHostnameVerifier((host, session) -> true);
-        }
+        applyArTrust(c);
         c.setRequestMethod(method);
         c.setConnectTimeout(CONNECT_MS);
         c.setReadTimeout(READ_MS);

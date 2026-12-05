@@ -696,6 +696,7 @@ public class VideoOverlay {
             try {
                 long have = written;
                 c = (HttpURLConnection) new URL(url).openConnection();
+                Backend.applyArTrust(c);
                 c.setConnectTimeout(15000);
                 c.setReadTimeout(60000);
                 c.setUseCaches(false);
