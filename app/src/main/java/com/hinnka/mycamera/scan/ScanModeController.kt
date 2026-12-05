@@ -88,6 +88,7 @@ class ScanModeController(
     private var lastOkTs = 0L
     private var videoCandidateIdx = -1
     private var videoCandidateFrames = 0
+    private var lastLoggedOk: Boolean? = null
 
     private val prefs = context.getSharedPreferences("artrack", Context.MODE_PRIVATE)
     private val gyroPredict = prefs.getBoolean("gyro_predict", true)
@@ -215,6 +216,10 @@ class ScanModeController(
         val ok = sr != null && sr.result != null && sr.result.ok &&
             sr.storeIdx >= 0 && sr.frameW > 0 && sr.frameH > 0
         val nowMs = SystemClock.elapsedRealtime()
+        if (lastLoggedOk != ok) {
+            Log.d(TAG, "recognition hit=$ok idx=${sr?.storeIdx ?: -1} inliers=${sr?.result?.inliers ?: 0}")
+            lastLoggedOk = ok
+        }
         if (!ok) {
             missFrames++
             if (missFrames >= 8) {
@@ -224,10 +229,7 @@ class ScanModeController(
             // 偶发丢一帧不要把框和视频立刻收掉：保持 260ms，避免识别/视频在
             // “有→无→有”之间来回跳。超过 120ms 先停视频，只留框。
             if (smoother.isInited() && lastOkTs > 0 && nowMs - lastOkTs < HOLD_MS) {
-                if (nowMs - lastOkTs > 120 && videoPlaying()) {
-                    stopVideo()
-                    videoView?.clearQuad()
-                }
+                // 保持期间连视频也不收：识别偶发丢几帧时重启视频，观感就是“狂跳”。
                 return
             }
             engine.setPreferred(-1)
@@ -313,7 +315,7 @@ class ScanModeController(
             videoCandidateFrames = 1
         }
         // 新目标连续两帧确认后再换视频，偶发误匹配不会把正在播的视频重启。
-        if (!ui.value.borderOnly && videoCandidateFrames >= 2) startVideoIfNeeded(sr.storeIdx)
+        if (!ui.value.borderOnly && videoCandidateFrames >= 4) startVideoIfNeeded(sr.storeIdx)
         updateVideoGain()
 
         // 记录这一帧的位姿，渲染循环按陀螺仪增量把框推到上屏时刻。
@@ -607,6 +609,6 @@ class ScanModeController(
         private const val PRED_DEAD_PX = 1.6f
         private const val PRED_SMOOTH = 0.55f
         /** 偶发丢帧保持时长：与旧 AR 客户端一致，避免框/视频闪烁。 */
-        private const val HOLD_MS = 260L
+        private const val HOLD_MS = 700L
     }
 }
