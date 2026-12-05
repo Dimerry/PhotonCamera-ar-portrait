@@ -21,6 +21,11 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.Surface
+import androidx.compose.ui.window.Dialog
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -401,4 +406,221 @@ private fun ensureCloudImageFile(
         return null
     }
     return full
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun CloudPrintPreviewDialog(
+    mode: String,
+    items: List<Backend.RemoteItem>,
+    backend: Backend,
+    albumDir: File,
+    onDismiss: () -> Unit,
+    onSubmitted: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var paper by remember(mode) { mutableStateOf("6") }
+    var marginMm by remember(mode) { mutableIntStateOf(0) }
+    var idSize by remember(mode) { mutableStateOf("1") }
+    var layout by remember { mutableStateOf<Backend.PrintLayout?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var submitting by remember { mutableStateOf(false) }
+
+    val itemIds = remember(items, mode) { items.map { it.id } }
+    val title = when (mode) {
+        "idphoto" -> "证件照打印"
+        "sheet" -> "拼版打印"
+        else -> "打印预览"
+    }
+
+    suspend fun loadLayout() {
+        loading = true
+        error = null
+        val result = withContext(Dispatchers.IO) {
+            try {
+                backend.fetchPrintLayout(mode, itemIds, paper, idSize, marginMm)
+            } catch (t: Throwable) {
+                error = t.message ?: "加载失败"
+                null
+            }
+        }
+        layout = result
+        loading = false
+    }
+
+    LaunchedEffect(mode, itemIds, paper, idSize, marginMm) {
+        loadLayout()
+    }
+
+    androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
+        androidx.compose.material3.Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFF1E1E1E),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                // options
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OptionChip("6寸", selected = paper == "6") { paper = "6" }
+                    OptionChip("4寸", selected = paper == "4") { paper = "4" }
+                    OptionChip("3寸", selected = paper == "3") { paper = "3" }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                if (mode == "idphoto") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OptionChip("1寸", selected = idSize == "1") { idSize = "1" }
+                        OptionChip("2寸", selected = idSize == "2") { idSize = "2" }
+                        OptionChip("混合", selected = idSize == "mixed") { idSize = "mixed" }
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OptionChip("无边距", selected = marginMm == 0) { marginMm = 0 }
+                        OptionChip("3mm", selected = marginMm == 3) { marginMm = 3 }
+                        OptionChip("铺满", selected = marginMm == -1) { marginMm = -1 }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(320.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF111111)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val l = layout
+                    when {
+                        loading -> CircularProgressIndicator(color = AccentColor)
+                        error != null && l == null -> Text(error ?: "", color = Color.White.copy(alpha = 0.7f))
+                        l != null && l.slots.isNotEmpty() -> {
+                            PrintLayoutPreview(layout = l, items = items, backend = backend, albumDir = albumDir)
+                        }
+                        else -> {
+                            // single photo fallback
+                            val first = items.firstOrNull()
+                            if (first != null) {
+                                CloudThumb(item = first, backend = backend, albumDir = albumDir, modifier = Modifier.fillMaxSize())
+                            } else {
+                                Text("无预览", color = Color.White.copy(alpha = 0.6f))
+                            }
+                        }
+                    }
+                }
+
+                if (error != null && layout != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(error ?: "", color = Color(0xFFFF8A80), fontSize = 12.sp)
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    androidx.compose.material3.TextButton(onClick = onDismiss) {
+                        Text("取消", color = Color.White.copy(alpha = 0.8f))
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    androidx.compose.material3.Button(
+                        enabled = !submitting && items.isNotEmpty(),
+                        onClick = {
+                            submitting = true
+                            scope.launch {
+                                val err = withContext(Dispatchers.IO) {
+                                    if (mode == "photo") {
+                                        // 单张打印：逐张提交
+                                        val errors = itemIds.mapNotNull { id ->
+                                            backend.requestPrint(id, "")
+                                        }
+                                        if (errors.isEmpty()) null else errors.first()
+                                    } else {
+                                        backend.submitPrintJob(mode, itemIds, paper, idSize, marginMm, 1, "")
+                                    }
+                                }
+                                submitting = false
+                                if (err != null) {
+                                    error = err
+                                    Toast.makeText(context, err, Toast.LENGTH_LONG).show()
+                                } else {
+                                    Toast.makeText(context, "已提交打印申请", Toast.LENGTH_SHORT).show()
+                                    onSubmitted()
+                                }
+                            }
+                        }
+                    ) {
+                        Text(if (submitting) "提交中..." else "提交打印")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptionChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (selected) AccentColor.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (selected) AccentColor else Color.White.copy(alpha = 0.8f),
+            fontSize = 13.sp
+        )
+    }
+}
+
+@Composable
+private fun PrintLayoutPreview(
+    layout: Backend.PrintLayout,
+    items: List<Backend.RemoteItem>,
+    backend: Backend,
+    albumDir: File
+) {
+    val itemMap = remember(items) { items.associateBy { it.id } }
+    val aspect = if (layout.width > 0 && layout.height > 0) layout.width.toFloat() / layout.height.toFloat() else 1.5f
+    Box(
+        modifier = Modifier
+            .aspectRatio(aspect)
+            .fillMaxSize()
+            .background(Color.White)
+    ) {
+        // absolute placement using Layout
+        androidx.compose.ui.layout.Layout(
+            content = {
+                layout.slots.forEach { slot ->
+                    val item = itemMap[slot.itemId]
+                    if (item != null) {
+                        CloudThumb(item = item, backend = backend, albumDir = albumDir, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Box(Modifier.fillMaxSize().background(Color.LightGray))
+                    }
+                }
+            }
+        ) { measurables, constraints ->
+            val pw = constraints.maxWidth
+            val ph = constraints.maxHeight
+            val placeables = measurables.mapIndexed { index, measurable ->
+                val slot = layout.slots[index]
+                val sw = (slot.w / layout.width * pw).toInt().coerceAtLeast(1)
+                val sh = (slot.h / layout.height * ph).toInt().coerceAtLeast(1)
+                measurable.measure(androidx.compose.ui.unit.Constraints.fixed(sw, sh))
+            }
+            layout(pw, ph) {
+                placeables.forEachIndexed { index, placeable ->
+                    val slot = layout.slots[index]
+                    val x = (slot.x / layout.width * pw).toInt()
+                    val y = (slot.y / layout.height * ph).toInt()
+                    placeable.place(x, y)
+                }
+            }
+        }
+    }
 }

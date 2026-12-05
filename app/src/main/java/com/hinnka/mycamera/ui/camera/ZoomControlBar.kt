@@ -64,7 +64,7 @@ private val ZoomBarTrackHeight = 32.dp
 private val ZoomBarReadoutHeight = 18.dp
 private val LensSelectorWidth = 90.dp
 private const val ZoomDragSensitivity = 0.0045f
-private const val ZoomRingVisibleRatioRange = 6f
+private const val ZoomRingVisibleRatioRange = 4.2f
 
 private enum class LensKind {
     ULTRA_WIDE,
@@ -596,6 +596,10 @@ private fun ZoomContinuousRuler(
             addAll(standardFocals)
             if (standardFocals.none { abs(it - focalMin) < 0.5f }) add(focalMin)
             if (standardFocals.none { abs(it - focalMax) < 0.5f }) add(focalMax)
+            // 常用重点焦段（在范围内时强制标记）
+            listOf(24f, 28f, 35f, 50f).forEach { key ->
+                if (key >= focalMin - 0.5f && key <= focalMax + 0.5f && none { abs(it - key) < 0.5f }) add(key)
+            }
         }.distinct().sorted()
 
         var lastLabelRight = -2.dp.toPx()
@@ -628,7 +632,7 @@ private fun ZoomContinuousRuler(
             if (
                 labelLeft >= 0f &&
                 labelRight <= width &&
-                labelLeft > lastLabelRight + 2.dp.toPx()
+                labelLeft > lastLabelRight + 1.dp.toPx()
             ) {
                 drawText(
                     textLayoutResult = textLayout,
@@ -639,7 +643,7 @@ private fun ZoomContinuousRuler(
         }
 
         // 细刻度：按当前镜头焦距段自动选择整齐的毫米间隔
-        val minorFocalStep = niceFocalStep((focalMax - focalMin) / 20f)
+        val minorFocalStep = niceFocalStep((focalMax - focalMin) / 28f)
         var focal = kotlin.math.floor(focalMin / minorFocalStep) * minorFocalStep
         while (focal <= focalMax) {
             val z = zoomForFocal(focal, cameraIntrinsic, cameraFocalBase)
