@@ -1616,7 +1616,7 @@ fun CameraScreen(
                                 modifier = Modifier
                                     .padding(
                                         start = 8.dp,
-                                        top = viewfinderTopOverlayPadding + 8.dp
+                                        top = viewfinderTopOverlayPadding + 42.dp
                                     )
                                     .size(80.dp, 40.dp)
                                     .align(Alignment.TopStart)
@@ -1705,7 +1705,7 @@ fun CameraScreen(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
                         ) {
                             zoomBar()
                         }
