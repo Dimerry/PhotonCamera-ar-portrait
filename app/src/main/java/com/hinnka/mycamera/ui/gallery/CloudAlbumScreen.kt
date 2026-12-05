@@ -5,6 +5,8 @@ import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -166,7 +168,8 @@ internal fun CloudPhotoDetailScreen(
     backend: Backend,
     albumDir: File,
     onDismiss: () -> Unit,
-    onDeleted: () -> Unit = {}
+    onDeleted: () -> Unit = {},
+    onPrint: (Backend.RemoteItem) -> Unit = {}
 ) {
     BackHandler(onBack = onDismiss)
     val scope = rememberCoroutineScope()
@@ -276,16 +279,7 @@ internal fun CloudPhotoDetailScreen(
                 label = "打印",
                 onClick = {
                     val target = item ?: return@CloudDetailAction
-                    scope.launch {
-                        val err = withContext(Dispatchers.IO) {
-                            try { backend.requestPrint(target.id, "") } catch (t: Throwable) { t.message ?: "error" }
-                        }
-                        if (err != null) {
-                            Toast.makeText(context, err, Toast.LENGTH_LONG).show()
-                        } else {
-                            Toast.makeText(context, "已提交打印申请", Toast.LENGTH_SHORT).show()
-                        }
-                    }
+                    onPrint(target)
                 }
             )
             CloudDetailAction(
@@ -326,6 +320,38 @@ private fun CloudDetailAction(
             .padding(horizontal = 12.dp, vertical = 4.dp)
     ) {
         Text(text = label, color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun CloudFullPreview(
+    item: Backend.RemoteItem,
+    backend: Backend,
+    albumDir: File,
+    modifier: Modifier = Modifier
+) {
+    var file by remember(item.id, item.imageName) { mutableStateOf<File?>(null) }
+    var loading by remember(item.id, item.imageName) { mutableStateOf(true) }
+    LaunchedEffect(item.id, item.imageName) {
+        loading = true
+        file = withContext(Dispatchers.IO) { ensureCloudImageFile(backend, albumDir, item) }
+        loading = false
+    }
+    Box(modifier = modifier.background(Color(0xFF111111)), contentAlignment = Alignment.Center) {
+        val local = file
+        if (local != null && local.exists()) {
+            AsyncImage(
+                model = local,
+                contentDescription = item.displayName(),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else if (loading) {
+            CircularProgressIndicator(color = AccentColor)
+        } else {
+            // fallback to thumb
+            CloudThumb(item = item, backend = backend, albumDir = albumDir, modifier = Modifier.fillMaxSize())
+        }
     }
 }
 
@@ -423,6 +449,7 @@ internal fun CloudPrintPreviewDialog(
     var paper by remember(mode) { mutableStateOf("6") }
     var marginMm by remember(mode) { mutableIntStateOf(0) }
     var idSize by remember(mode) { mutableStateOf("1") }
+    var copies by remember(mode) { mutableIntStateOf(1) }
     var layout by remember { mutableStateOf<Backend.PrintLayout?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -460,7 +487,7 @@ internal fun CloudPrintPreviewDialog(
             color = Color(0xFF1E1E1E),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
                 Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -485,6 +512,14 @@ internal fun CloudPrintPreviewDialog(
                     }
                 }
 
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("份数", color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
+                    OptionChip("-", selected = false) { if (copies > 1) copies-- }
+                    Text("$copies", color = Color.White, fontSize = 14.sp)
+                    OptionChip("+", selected = false) { if (copies < 99) copies++ }
+                }
+
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Box(
@@ -498,17 +533,24 @@ internal fun CloudPrintPreviewDialog(
                     val l = layout
                     when {
                         loading -> CircularProgressIndicator(color = AccentColor)
-                        error != null && l == null -> Text(error ?: "", color = Color.White.copy(alpha = 0.7f))
                         l != null && l.slots.isNotEmpty() -> {
                             PrintLayoutPreview(layout = l, items = items, backend = backend, albumDir = albumDir)
                         }
                         else -> {
-                            // single photo fallback
-                            val first = items.firstOrNull()
-                            if (first != null) {
-                                CloudThumb(item = first, backend = backend, albumDir = albumDir, modifier = Modifier.fillMaxSize())
+                            // 回退：直接显示所选照片预览（避免 layout 接口异常时空白）
+                            if (items.size == 1) {
+                                CloudFullPreview(item = items.first(), backend = backend, albumDir = albumDir, modifier = Modifier.fillMaxSize())
                             } else {
-                                Text("无预览", color = Color.White.copy(alpha = 0.6f))
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(3),
+                                    modifier = Modifier.fillMaxSize().padding(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    itemsIndexed(items) { _, item ->
+                                        CloudThumb(item = item, backend = backend, albumDir = albumDir, modifier = Modifier.aspectRatio(1f).clip(RoundedCornerShape(4.dp)))
+                                    }
+                                }
                             }
                         }
                     }
@@ -538,7 +580,7 @@ internal fun CloudPrintPreviewDialog(
                                         }
                                         if (errors.isEmpty()) null else errors.first()
                                     } else {
-                                        backend.submitPrintJob(mode, itemIds, paper, idSize, marginMm, 1, "")
+                                        backend.submitPrintJob(mode, itemIds, paper, idSize, marginMm, copies, "")
                                     }
                                 }
                                 submitting = false

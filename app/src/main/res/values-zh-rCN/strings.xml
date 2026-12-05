@@ -1557,7 +1557,7 @@
     <string name="settings_ar_account">服务器与账号</string>
     <string name="settings_ar_account_signed_in">已登录 · %1$s</string>
     <string name="settings_ar_account_signed_out">未登录</string>
-    <string name="settings_ar_cloud_album">云端相册</string>
+    <string name="settings_ar_cloud_album">云相册</string>
     <string name="settings_ar_cloud_album_description">浏览 · 上传 · 删除 · 打印</string>
     <string name="settings_ar_family">家庭</string>
     <string name="settings_ar_family_description">创建家庭和分享照片</string>

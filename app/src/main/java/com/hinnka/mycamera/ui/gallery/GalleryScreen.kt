@@ -1032,7 +1032,11 @@ fun GalleryScreen(
             backend = cloudBackend,
             albumDir = cloudAlbumDir,
             onDismiss = { cloudDetailIndex = null },
-            onDeleted = { refreshCloud() }
+            onDeleted = { refreshCloud() },
+            onPrint = { item ->
+                cloudSelected = setOf(item.id)
+                cloudPrintMode = "photo"
+            }
         )
     }
 

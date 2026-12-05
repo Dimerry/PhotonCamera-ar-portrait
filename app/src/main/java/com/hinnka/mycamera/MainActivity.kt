@@ -891,6 +891,12 @@ fun NavigationHost(
                     },
                     onPresetManagementClick = {
                         navController.navigate(Routes.PRESET_MANAGEMENT)
+                    },
+                    onArCloudAlbumClick = {
+                        kotlinx.coroutines.MainScope().launch {
+                            galleryViewModel.selectTab(com.hinnka.mycamera.viewmodel.GalleryTab.AR)
+                        }
+                        navController.navigate(Routes.GALLERY)
                     }
                 )
             }

@@ -349,6 +349,7 @@ fun SettingsScreen(
     onFrameManagementClick: () -> Unit,
     onPhantomPipCropClick: () -> Unit,
     onPresetManagementClick: () -> Unit,
+    onArCloudAlbumClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val preferencesRepository = rememberUserPreferencesRepository()
@@ -1127,7 +1128,8 @@ fun SettingsScreen(
                         onPremiumClick = {
                             context.findActivity()?.let { viewModel.purchase(it) }
                         },
-                        onPageSelected = { selectedPage = it }
+                        onPageSelected = { selectedPage = it },
+                        onArCloudAlbumClick = onArCloudAlbumClick
                     )
                 }
 
@@ -3339,7 +3341,9 @@ private fun arBorderMode(prefs: SharedPreferences): Int {
 }
 
 @Composable
-private fun ArAlbumSettingsSection() {
+private fun ArAlbumSettingsSection(
+    onArCloudAlbumClick: () -> Unit
+) {
     val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val backend = remember(context) { Backend(context) }
@@ -3366,7 +3370,7 @@ private fun ArAlbumSettingsSection() {
         if (!backend.loggedIn()) {
             showLogin = true
         } else {
-            context.startActivity(Intent(context, CloudAlbumActivity::class.java))
+            onArCloudAlbumClick()
         }
     }
     val familyAction: () -> Unit = {
@@ -3661,7 +3665,8 @@ private fun ArAlbumSettingsSection() {
 private fun SettingsCategoryOverview(
     showPremium: Boolean,
     onPremiumClick: () -> Unit,
-    onPageSelected: (SettingsPage) -> Unit
+    onPageSelected: (SettingsPage) -> Unit,
+    onArCloudAlbumClick: () -> Unit
 ) {
     if (showPremium) {
         PremiumCard(onClick = onPremiumClick)
@@ -3669,7 +3674,7 @@ private fun SettingsCategoryOverview(
     }
 
     // AR 相册置顶：服务器、账号、云端相册、家庭、同步、追踪与错误日志全部平铺在这里
-    ArAlbumSettingsSection()
+    ArAlbumSettingsSection(onArCloudAlbumClick = onArCloudAlbumClick)
 
     Spacer(modifier = Modifier.height(24.dp))
 
