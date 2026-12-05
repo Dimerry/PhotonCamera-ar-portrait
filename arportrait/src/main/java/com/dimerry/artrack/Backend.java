@@ -483,13 +483,22 @@ public class Backend {
 
     public PrintLayout fetchPrintLayout(String mode, java.util.List<String> itemIds, String paper,
                                         String idSize, int marginMm) throws Exception {
+        return fetchPrintLayout(mode, itemIds, paper, idSize, marginMm, false, "", "sans", 100);
+    }
+
+    public PrintLayout fetchPrintLayout(String mode, java.util.List<String> itemIds, String paper,
+                                        String idSize, int marginMm,
+                                        boolean borderCustom, String borderText, String borderFont, int borderSize) throws Exception {
         String ids = TextUtils.join(",", itemIds);
         String path = "/api/v1/print-jobs/layout?mode=" + Uri.encode(mode)
                 + "&items=" + Uri.encode(ids)
                 + "&paper=" + Uri.encode(paper == null ? "6" : paper)
                 + "&size=" + Uri.encode(idSize == null ? "1" : idSize)
                 + "&marginMm=" + marginMm
-                + "&borderCustom=false&borderText=&borderFont=sans&borderSize=100";
+                + "&borderCustom=" + borderCustom
+                + "&borderText=" + Uri.encode(borderText == null ? "" : borderText)
+                + "&borderFont=" + Uri.encode(borderFont == null ? "sans" : borderFont)
+                + "&borderSize=" + borderSize;
         HttpURLConnection c = open(base(), path, "GET", true);
         try {
             String text = readAll(c.getInputStream());
@@ -524,6 +533,12 @@ public class Backend {
 
     public String submitPrintJob(String mode, java.util.List<String> itemIds, String paper,
                                  String idSize, int marginMm, int copies, String note) {
+        return submitPrintJob(mode, itemIds, paper, idSize, marginMm, copies, note, false, "", "sans", 100);
+    }
+
+    public String submitPrintJob(String mode, java.util.List<String> itemIds, String paper,
+                                 String idSize, int marginMm, int copies, String note,
+                                 boolean borderCustom, String borderText, String borderFont, int borderSize) {
         HttpURLConnection c = null;
         try {
             JSONObject body = new JSONObject();
@@ -534,10 +549,10 @@ public class Backend {
             body.put("paper", paper == null ? "6" : paper);
             body.put("marginMm", marginMm);
             body.put("note", note == null ? "" : note);
-            body.put("borderCustom", false);
-            body.put("borderText", "");
-            body.put("borderFont", "sans");
-            body.put("borderSize", 100);
+            body.put("borderCustom", borderCustom);
+            body.put("borderText", borderText == null ? "" : borderText);
+            body.put("borderFont", borderFont == null ? "sans" : borderFont);
+            body.put("borderSize", borderSize);
 
             String endpoint;
             if ("idphoto".equals(mode)) {

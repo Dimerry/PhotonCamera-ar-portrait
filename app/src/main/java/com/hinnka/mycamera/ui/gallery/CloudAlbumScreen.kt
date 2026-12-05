@@ -450,6 +450,11 @@ internal fun CloudPrintPreviewDialog(
     var marginMm by remember(mode) { mutableIntStateOf(0) }
     var idSize by remember(mode) { mutableStateOf("1") }
     var copies by remember(mode) { mutableIntStateOf(1) }
+    var note by remember(mode) { mutableStateOf("") }
+    var borderCustom by remember(mode) { mutableStateOf(false) }
+    var borderText by remember(mode) { mutableStateOf("") }
+    var borderFont by remember(mode) { mutableStateOf("sans") }
+    var borderSize by remember(mode) { mutableIntStateOf(100) }
     var layout by remember { mutableStateOf<Backend.PrintLayout?>(null) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -459,7 +464,7 @@ internal fun CloudPrintPreviewDialog(
     val title = when (mode) {
         "idphoto" -> "证件照打印"
         "sheet" -> "拼版打印"
-        else -> "打印预览"
+        else -> "单张打印预览"
     }
 
     suspend fun loadLayout() {
@@ -467,7 +472,7 @@ internal fun CloudPrintPreviewDialog(
         error = null
         val result = withContext(Dispatchers.IO) {
             try {
-                backend.fetchPrintLayout(mode, itemIds, paper, idSize, marginMm)
+                backend.fetchPrintLayout(mode, itemIds, paper, idSize, marginMm, borderCustom, borderText, borderFont, borderSize)
             } catch (t: Throwable) {
                 error = t.message ?: "加载失败"
                 null
@@ -477,7 +482,7 @@ internal fun CloudPrintPreviewDialog(
         loading = false
     }
 
-    LaunchedEffect(mode, itemIds, paper, idSize, marginMm) {
+    LaunchedEffect(mode, itemIds, paper, idSize, marginMm, borderCustom, borderText, borderFont, borderSize) {
         loadLayout()
     }
 
@@ -488,23 +493,52 @@ internal fun CloudPrintPreviewDialog(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp).verticalScroll(rememberScrollState())) {
-                Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text(
+                        text = when (mode) {
+                            "idphoto" -> "4×6 · 300dpi"
+                            "sheet" -> "${paper}寸相纸 · 拼版"
+                            else -> "${paper}寸相纸"
+                        },
+                        color = Color.White.copy(alpha = 0.6f),
+                        fontSize = 12.sp
+                    )
+                }
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // options
+                // 纸张
+                Text("纸张", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OptionChip("6寸", selected = paper == "6") { paper = "6" }
+                    OptionChip("5寸", selected = paper == "5") { paper = "5" }
                     OptionChip("4寸", selected = paper == "4") { paper = "4" }
                     OptionChip("3寸", selected = paper == "3") { paper = "3" }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+
+                Spacer(modifier = Modifier.height(10.dp))
                 if (mode == "idphoto") {
+                    Text("证件照规格", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OptionChip("1寸", selected = idSize == "1") { idSize = "1" }
                         OptionChip("2寸", selected = idSize == "2") { idSize = "2" }
                         OptionChip("混合", selected = idSize == "mixed") { idSize = "mixed" }
                     }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = when (idSize) {
+                            "2" -> "模板：2寸 8张（4×2）"
+                            "mixed" -> "模板：2寸 3张 + 1寸 8张"
+                            else -> "模板：1寸 12张（3×4）"
+                        },
+                        color = Color.White.copy(alpha = 0.55f),
+                        fontSize = 12.sp
+                    )
                 } else {
+                    Text("边距", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OptionChip("无边距", selected = marginMm == 0) { marginMm = 0 }
                         OptionChip("3mm", selected = marginMm == 3) { marginMm = 3 }
@@ -512,13 +546,58 @@ internal fun CloudPrintPreviewDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("份数", color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp)
+                    Text("份数", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
                     OptionChip("-", selected = false) { if (copies > 1) copies-- }
                     Text("$copies", color = Color.White, fontSize = 14.sp)
                     OptionChip("+", selected = false) { if (copies < 99) copies++ }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("共 ${items.size} 张", color = Color.White.copy(alpha = 0.55f), fontSize = 12.sp)
                 }
+
+                if (mode != "idphoto") {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("边框文字", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        androidx.compose.material3.Switch(
+                            checked = borderCustom,
+                            onCheckedChange = { borderCustom = it }
+                        )
+                    }
+                    if (borderCustom) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        androidx.compose.material3.OutlinedTextField(
+                            value = borderText,
+                            onValueChange = { borderText = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            label = { Text("边框文字") }
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OptionChip("无衬线", selected = borderFont == "sans") { borderFont = "sans" }
+                            OptionChip("衬线", selected = borderFont == "serif") { borderFont = "serif" }
+                            OptionChip("等宽", selected = borderFont == "mono") { borderFont = "mono" }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("字号", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
+                            OptionChip("-", selected = false) { borderSize = (borderSize - 10).coerceAtLeast(50) }
+                            Text("${borderSize}%", color = Color.White, fontSize = 14.sp)
+                            OptionChip("+", selected = false) { borderSize = (borderSize + 10).coerceAtMost(200) }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                androidx.compose.material3.OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("备注（可选）") }
+                )
 
                 Spacer(modifier = Modifier.height(12.dp))
 
@@ -537,7 +616,6 @@ internal fun CloudPrintPreviewDialog(
                             PrintLayoutPreview(layout = l, items = items, backend = backend, albumDir = albumDir)
                         }
                         else -> {
-                            // 回退：直接显示所选照片预览（避免 layout 接口异常时空白）
                             if (items.size == 1) {
                                 CloudFullPreview(item = items.first(), backend = backend, albumDir = albumDir, modifier = Modifier.fillMaxSize())
                             } else {
@@ -556,9 +634,9 @@ internal fun CloudPrintPreviewDialog(
                     }
                 }
 
-                if (error != null && layout != null) {
+                if (error != null) {
                     Spacer(modifier = Modifier.height(6.dp))
-                    Text(error ?: "", color = Color(0xFFFF8A80), fontSize = 12.sp)
+                    Text(error ?: "", color = Color(0xFFFFB4A9), fontSize = 12.sp)
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -574,13 +652,12 @@ internal fun CloudPrintPreviewDialog(
                             scope.launch {
                                 val err = withContext(Dispatchers.IO) {
                                     if (mode == "photo") {
-                                        // 单张打印：逐张提交
                                         val errors = itemIds.mapNotNull { id ->
-                                            backend.requestPrint(id, "")
+                                            backend.requestPrint(id, note)
                                         }
                                         if (errors.isEmpty()) null else errors.first()
                                     } else {
-                                        backend.submitPrintJob(mode, itemIds, paper, idSize, marginMm, copies, "")
+                                        backend.submitPrintJob(mode, itemIds, paper, idSize, marginMm, copies, note, borderCustom, borderText, borderFont, borderSize)
                                     }
                                 }
                                 submitting = false
