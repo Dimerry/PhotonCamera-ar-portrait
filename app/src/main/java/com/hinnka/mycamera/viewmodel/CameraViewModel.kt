@@ -4858,14 +4858,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /**
      * 处理音量键变焦：只在当前镜头范围内步进，不自动切换镜头。
+     * 焦段终点取下一颗镜头起点（最后一颗镜头取自身最大焦距）。
      */
     private fun handleVolumeZoom(isUp: Boolean) {
-        val currentCamera = state.value.getCurrentCameraInfo() ?: return
+        val currentState = state.value
+        val currentCamera = currentState.getCurrentCameraInfo() ?: return
         val intrinsic = currentCamera.displayIntrinsicZoomRatio.takeIf { it > 0f }
             ?: currentCamera.intrinsicZoomRatio.takeIf { it > 0f }
             ?: 1f
         val minZoom = currentCamera.minZoom * intrinsic
-        val maxZoom = currentCamera.maxZoom * intrinsic
+        val physicalMaxZoom = currentCamera.maxZoom * intrinsic
+        val nextStart = currentState.availableCameras
+            .filter { it.lensType == LensType.BACK_ULTRA_WIDE || it.lensType == LensType.BACK_MAIN || it.lensType == LensType.BACK_TELEPHOTO }
+            .filter { it.displayIntrinsicZoomRatio > 0f }
+            .sortedBy { it.displayIntrinsicZoomRatio }
+            .firstOrNull { it.displayIntrinsicZoomRatio > currentCamera.displayIntrinsicZoomRatio + 0.01f }
+            ?.displayIntrinsicZoomRatio
+        val maxZoom = if (nextStart != null) minOf(physicalMaxZoom, nextStart) else physicalMaxZoom
         val step = 1.25f
         val target = if (isUp) zoomRatioByMain * step else zoomRatioByMain / step
         setZoomRatio(target.coerceIn(minZoom, maxZoom))

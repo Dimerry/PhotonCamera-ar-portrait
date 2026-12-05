@@ -679,6 +679,7 @@ fun CameraScreen(
     /**
      * 当前手动选择的镜头范围。镜头由三个焦距段图标显式选择；
      * 缩放只在当前镜头内进行，不再按焦距自动切镜头。
+     * 焦段终点取下一颗镜头起点（最后一颗镜头取自身最大焦距）。
      */
     fun currentLensZoomRange(): ClosedFloatingPointRange<Float>? {
         val camera = state.getCurrentCameraInfo() ?: return null
@@ -686,7 +687,17 @@ fun CameraScreen(
             ?: camera.intrinsicZoomRatio.takeIf { it > 0f }
             ?: 1f
         val minZoom = camera.minZoom * intrinsic
-        val maxZoom = camera.maxZoom * intrinsic
+        val physicalMaxZoom = camera.maxZoom * intrinsic
+        val sortedBack = state.availableCameras
+            .filter { it.lensType == com.hinnka.mycamera.camera.LensType.BACK_ULTRA_WIDE ||
+                it.lensType == com.hinnka.mycamera.camera.LensType.BACK_MAIN ||
+                it.lensType == com.hinnka.mycamera.camera.LensType.BACK_TELEPHOTO }
+            .filter { it.displayIntrinsicZoomRatio > 0f }
+            .sortedBy { it.displayIntrinsicZoomRatio }
+        val nextStart = sortedBack
+            .firstOrNull { it.displayIntrinsicZoomRatio > camera.displayIntrinsicZoomRatio + 0.01f }
+            ?.displayIntrinsicZoomRatio
+        val maxZoom = if (nextStart != null) minOf(physicalMaxZoom, nextStart) else physicalMaxZoom
         return minZoom.coerceAtMost(maxZoom)..minZoom.coerceAtLeast(maxZoom)
     }
 

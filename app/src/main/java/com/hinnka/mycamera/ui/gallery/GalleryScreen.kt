@@ -30,6 +30,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -38,6 +39,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.*
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -254,16 +257,120 @@ fun GalleryScreen(
 
 
 
-    if (selectedTab == GalleryTab.AR) {
-        CloudAlbumScreen(
-            onBack = {
-                scope.launch {
-                    viewModel.selectTab(GalleryTab.SYSTEM)
+    val cloudBackend = remember(context) { com.dimerry.artrack.Backend(context) }
+    val cloudAlbumDir = remember(context) {
+        com.dimerry.artrack.TargetSync.albumDir(context).also { it.mkdirs() }
+    }
+    var cloudItems by remember { mutableStateOf<List<com.dimerry.artrack.Backend.RemoteItem>>(emptyList()) }
+    var cloudLoading by remember { mutableStateOf(false) }
+    var cloudRefreshing by remember { mutableStateOf(false) }
+    var cloudSyncing by remember { mutableStateOf(false) }
+    var cloudError by remember { mutableStateOf<String?>(null) }
+    var cloudSelected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var cloudDetailIndex by remember { mutableStateOf<Int?>(null) }
+    var showCloudDeleteDialog by remember { mutableStateOf(false) }
+    val isCloudSelectionMode = selectedTab == GalleryTab.AR && cloudSelected.isNotEmpty()
+
+    fun refreshCloud(showLoading: Boolean = true) {
+        if (!cloudBackend.loggedIn()) {
+            cloudLoading = false
+            cloudRefreshing = false
+            cloudError = context.getString(R.string.settings_ar_must_login)
+            cloudItems = emptyList()
+            return
+        }
+        scope.launch {
+            if (showLoading) cloudLoading = true else cloudRefreshing = true
+            val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                try {
+                    cloudBackend.items()
+                } catch (_: Throwable) {
+                    null
                 }
-            },
-            modifier = modifier
-        )
-        return
+            }
+            cloudLoading = false
+            cloudRefreshing = false
+            if (result == null) {
+                cloudError = context.getString(R.string.settings_ar_cloud_load_failed)
+            } else {
+                cloudError = null
+                cloudItems = result.sortedByDescending { it.createdAt ?: "" }
+                cloudSelected = cloudSelected.filter { id -> cloudItems.any { it.id == id } }.toSet()
+            }
+        }
+    }
+
+    fun syncCloudTargets() {
+        if (!cloudBackend.loggedIn()) {
+            Toast.makeText(context, R.string.settings_ar_must_login, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (cloudSyncing) return
+        cloudSyncing = true
+        scope.launch {
+            val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                try {
+                    val store = com.dimerry.artrack.TargetStore.get(context)
+                    com.dimerry.artrack.TargetSync.sync(
+                        context,
+                        cloudBackend,
+                        store,
+                        if (cloudAlbumDir.exists()) cloudAlbumDir else null,
+                        null
+                    )
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            cloudSyncing = false
+            val message = when {
+                result == null -> context.getString(R.string.settings_ar_sync_failed)
+                result.total == 0 -> context.getString(R.string.settings_ar_sync_empty)
+                else -> result.summary()
+            }
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            refreshCloud(false)
+        }
+    }
+
+    fun deleteSelectedCloud() {
+        val ids = cloudSelected.toList()
+        if (ids.isEmpty()) return
+        scope.launch {
+            val errors = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                ids.mapNotNull { id ->
+                    try {
+                        cloudBackend.deleteItem(id)
+                    } catch (t: Throwable) {
+                        t.message ?: "delete failed"
+                    }
+                }
+            }
+            cloudSelected = emptySet()
+            if (errors.isNotEmpty()) {
+                Toast.makeText(context, errors.first(), Toast.LENGTH_LONG).show()
+            }
+            refreshCloud(false)
+        }
+    }
+
+    val cloudUploadLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(20)
+    ) { uris: List<android.net.Uri> ->
+        if (uris.isNotEmpty()) {
+            com.dimerry.artrack.UploadFlow.upload(context, cloudBackend, uris) {
+                refreshCloud(false)
+            }
+        }
+    }
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == GalleryTab.AR) {
+            refreshCloud(cloudItems.isEmpty())
+        } else {
+            cloudSelected = emptySet()
+            cloudDetailIndex = null
+        }
     }
 
     Scaffold(
@@ -272,9 +379,14 @@ fun GalleryScreen(
                 TopAppBar(
                     modifier = Modifier,
                     title = {
-                        if (isSelectionMode) {
+                        val selectionCount = when {
+                            isCloudSelectionMode -> cloudSelected.size
+                            isSelectionMode -> selectedPhotos.size
+                            else -> 0
+                        }
+                        if (selectionCount > 0) {
                             Text(
-                                text = stringResource(R.string.items_selected, selectedPhotos.size),
+                                text = stringResource(R.string.items_selected, selectionCount),
                                 color = Color.White
                             )
                         } else {
@@ -289,16 +401,20 @@ fun GalleryScreen(
                     navigationIcon = {
                         IconButton(
                             onClick = {
-                                if (isSelectionMode) {
-                                    viewModel.exitSelectionMode()
-                                } else {
-                                    onBack()
+                                when {
+                                    isCloudSelectionMode -> cloudSelected = emptySet()
+                                    isSelectionMode -> viewModel.exitSelectionMode()
+                                    else -> onBack()
                                 }
                             },
                             enabled = !isBatchOperationRunning
                         ) {
                             Icon(
-                                imageVector = if (isSelectionMode) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,
+                                imageVector = if (isCloudSelectionMode || isSelectionMode) {
+                                    Icons.Default.Close
+                                } else {
+                                    Icons.AutoMirrored.Filled.ArrowBack
+                                },
                                 contentDescription = stringResource(R.string.back),
                                 tint = if (isBatchOperationRunning) {
                                     Color.White.copy(alpha = 0.38f)
@@ -309,71 +425,153 @@ fun GalleryScreen(
                         }
                     },
                     actions = {
-                        if (isSelectionMode) {
-                            IconButton(
-                                onClick = {
-                                    val selectable = photos.filterNot { it.id in processingPhotos }
-                                    val allSelected = selectable.all { photo -> selectedPhotos.any { it.id == photo.id } }
-                                    if (allSelected) {
-                                        selectedPhotos.toList().forEach(viewModel::togglePhotoSelection)
-                                    } else {
-                                        selectable.filter { photo -> selectedPhotos.none { it.id == photo.id } }
-                                            .forEach(viewModel::togglePhotoSelection)
-                                    }
-                                },
-                                enabled = !isBatchOperationRunning
-                            ) {
-                                Icon(
-                                    imageVector = AppIcons.SelectAll,
-                                    contentDescription = stringResource(R.string.select_all),
-                                    tint = if (isBatchOperationRunning) {
-                                        Color.White.copy(alpha = 0.38f)
-                                    } else {
-                                        Color.White
-                                    }
-                                )
-                            }
-                        } else {
-                            IconButton(onClick = {
+                        androidx.compose.animation.AnimatedContent(
+                            targetState = Triple(selectedTab, isSelectionMode, isCloudSelectionMode),
+                            transitionSpec = {
+                                androidx.compose.animation.fadeIn() togetherWith androidx.compose.animation.fadeOut()
+                            },
+                            label = "galleryTopActions"
+                        ) { (tab, systemSelection, cloudSelection) ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
                                 when {
-                                    showAestheticScores -> showAestheticScores = false
-                                    AestheticModelManager.isInstalled(context) -> showAestheticScores = true
-                                    else -> pendingShowAestheticScores = true
-                                }
-                            }) {
-                                Icon(
-                                    imageVector = AppIcons.AutoAwesome,
-                                    contentDescription = stringResource(R.string.gallery_aesthetic_score),
-                                    tint = if (isAestheticScoreVisible) AccentColor else Color.White
-                                )
-                            }
-                            Box {
-                                IconButton(onClick = { showImportSources = true }) {
-                                    Icon(
-                                        imageVector = AppIcons.AddPhotoAlternate,
-                                        contentDescription = stringResource(R.string.import_photo),
-                                        tint = Color.White
-                                    )
-                                }
-                                DropdownMenu(expanded = showImportSources, onDismissRequest = { showImportSources = false }) {
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.import_from_photo_library)) },
-                                        onClick = {
-                                            showImportSources = false
-                                            photoPickerLauncher.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    systemSelection -> {
+                                        IconButton(
+                                            onClick = {
+                                                val selectable = photos.filterNot { it.id in processingPhotos }
+                                                val allSelected = selectable.all { photo -> selectedPhotos.any { it.id == photo.id } }
+                                                if (allSelected) {
+                                                    selectedPhotos.toList().forEach(viewModel::togglePhotoSelection)
+                                                } else {
+                                                    selectable.filter { photo -> selectedPhotos.none { it.id == photo.id } }
+                                                        .forEach(viewModel::togglePhotoSelection)
+                                                }
+                                            },
+                                            enabled = !isBatchOperationRunning
+                                        ) {
+                                            Icon(
+                                                imageVector = AppIcons.SelectAll,
+                                                contentDescription = stringResource(R.string.select_all),
+                                                tint = if (isBatchOperationRunning) {
+                                                    Color.White.copy(alpha = 0.38f)
+                                                } else {
+                                                    Color.White
+                                                }
                                             )
                                         }
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.import_from_files)) },
-                                        onClick = {
-                                            showImportSources = false
-                                            filePickerLauncher.launch(
-                                                arrayOf("image/*", "video/*", "application/octet-stream")
+                                    }
+
+                                    cloudSelection -> {
+                                        IconButton(
+                                            onClick = {
+                                                cloudSelected = if (cloudSelected.size == cloudItems.size) {
+                                                    emptySet()
+                                                } else {
+                                                    cloudItems.map { it.id }.toSet()
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = AppIcons.SelectAll,
+                                                contentDescription = stringResource(R.string.select_all),
+                                                tint = Color.White
                                             )
                                         }
-                                    )
+                                        IconButton(onClick = { showCloudDeleteDialog = true }) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = stringResource(R.string.delete),
+                                                tint = Color.White
+                                            )
+                                        }
+                                    }
+
+                                    tab == GalleryTab.AR -> {
+                                        IconButton(
+                                            enabled = !cloudSyncing,
+                                            onClick = { syncCloudTargets() }
+                                        ) {
+                                            Icon(
+                                                imageVector = AppIcons.Download,
+                                                contentDescription = stringResource(R.string.settings_ar_sync_targets),
+                                                tint = if (cloudSyncing) {
+                                                    Color.White.copy(alpha = 0.4f)
+                                                } else {
+                                                    Color.White
+                                                }
+                                            )
+                                        }
+                                        IconButton(
+                                            enabled = !cloudRefreshing,
+                                            onClick = { refreshCloud() }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = stringResource(R.string.refresh),
+                                                tint = Color.White
+                                            )
+                                        }
+                                        IconButton(
+                                            enabled = cloudBackend.loggedIn(),
+                                            onClick = {
+                                                cloudUploadLauncher.launch(
+                                                    PickVisualMediaRequest(
+                                                        ActivityResultContracts.PickVisualMedia.ImageAndVideo
+                                                    )
+                                                )
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Add,
+                                                contentDescription = stringResource(R.string.import_photo),
+                                                tint = Color.White
+                                            )
+                                        }
+                                    }
+
+                                    else -> {
+                                        IconButton(onClick = {
+                                            when {
+                                                showAestheticScores -> showAestheticScores = false
+                                                AestheticModelManager.isInstalled(context) -> showAestheticScores = true
+                                                else -> pendingShowAestheticScores = true
+                                            }
+                                        }) {
+                                            Icon(
+                                                imageVector = AppIcons.AutoAwesome,
+                                                contentDescription = stringResource(R.string.gallery_aesthetic_score),
+                                                tint = if (isAestheticScoreVisible) AccentColor else Color.White
+                                            )
+                                        }
+                                        Box {
+                                            IconButton(onClick = { showImportSources = true }) {
+                                                Icon(
+                                                    imageVector = AppIcons.AddPhotoAlternate,
+                                                    contentDescription = stringResource(R.string.import_photo),
+                                                    tint = Color.White
+                                                )
+                                            }
+                                            DropdownMenu(expanded = showImportSources, onDismissRequest = { showImportSources = false }) {
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.import_from_photo_library)) },
+                                                    onClick = {
+                                                        showImportSources = false
+                                                        photoPickerLauncher.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                                        )
+                                                    }
+                                                )
+                                                DropdownMenuItem(
+                                                    text = { Text(stringResource(R.string.import_from_files)) },
+                                                    onClick = {
+                                                        showImportSources = false
+                                                        filePickerLauncher.launch(
+                                                            arrayOf("image/*", "video/*", "application/octet-stream")
+                                                        )
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -606,7 +804,32 @@ fun GalleryScreen(
         containerColor = Color(0xFF151515),
         modifier = modifier
     ) { paddingValues ->
-        PullToRefreshBox(
+        if (selectedTab == GalleryTab.AR) {
+            CloudAlbumTabContent(
+                items = cloudItems,
+                loading = cloudLoading,
+                error = cloudError,
+                selectedIds = cloudSelected,
+                albumDir = cloudAlbumDir,
+                backend = cloudBackend,
+                onRefresh = { refreshCloud() },
+                onItemClick = { index ->
+                    if (cloudSelected.isNotEmpty()) {
+                        val id = cloudItems.getOrNull(index)?.id ?: return@CloudAlbumTabContent
+                        cloudSelected = if (cloudSelected.contains(id)) cloudSelected - id else cloudSelected + id
+                    } else {
+                        cloudDetailIndex = index
+                    }
+                },
+                onItemLongClick = { index ->
+                    val id = cloudItems.getOrNull(index)?.id ?: return@CloudAlbumTabContent
+                    cloudSelected = if (cloudSelected.contains(id)) cloudSelected - id else cloudSelected + id
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(paddingValues)
+            )
+        } else PullToRefreshBox(
             isRefreshing = isLoading,
             onRefresh = {
                 loadCurrentTabData()
@@ -710,6 +933,43 @@ fun GalleryScreen(
             onSourceChange = { aestheticModelSource = it },
             onDownload = { AestheticModelManager.download(context, aestheticModelSource) },
             onDismiss = { pendingShowAestheticScores = false }
+        )
+    }
+
+    if (showCloudDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showCloudDeleteDialog = false },
+            title = { Text(stringResource(R.string.delete)) },
+            text = { Text(stringResource(R.string.delete_multiple_confirm, cloudSelected.size)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showCloudDeleteDialog = false
+                        deleteSelectedCloud()
+                    }
+                ) {
+                    Text(stringResource(R.string.delete), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCloudDeleteDialog = false }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+            containerColor = Color(0xFF2D2D2D),
+            titleContentColor = Color.White,
+            textContentColor = Color.White
+        )
+    }
+
+    val detailIndex = cloudDetailIndex
+    if (detailIndex != null && selectedTab == GalleryTab.AR) {
+        CloudPhotoDetailScreen(
+            items = cloudItems,
+            initialIndex = detailIndex,
+            backend = cloudBackend,
+            albumDir = cloudAlbumDir,
+            onDismiss = { cloudDetailIndex = null }
         )
     }
 
