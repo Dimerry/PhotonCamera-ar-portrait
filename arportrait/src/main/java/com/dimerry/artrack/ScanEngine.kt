@@ -27,17 +27,11 @@ class ScanEngine(
     /** 供 UI 消费的一帧结果；位姿细节留在引擎内部，渲染通过 [project] 取四角。 */
     data class ScanResult(
         val storeIdx: Int,
-        val tracked: Boolean,
         val status: Int,
-        val quality: Float,
-        val inliers: Int,
-        val matches: Int,
         val weak: Boolean,
         val targetAspect: Float,
         val engineReady: Boolean,
         val poseValid: Boolean,
-        val tsMs: Long,
-        val poseMs: Long,
     )
 
     private data class Frame(
@@ -61,7 +55,6 @@ class ScanEngine(
     @Volatile var sceneLuma: Float = 0f
         private set
 
-    @Volatile private var building = false
     @Volatile private var buildDone = 0
     @Volatile private var buildTotal = 0
     @Volatile private var buildGen = 0
@@ -81,12 +74,6 @@ class ScanEngine(
     }
 
     fun targetCount(): Int = scanner.markerCount()
-
-    fun isBuilding(): Boolean = building
-
-    fun buildDone(): Int = buildDone
-
-    fun buildTotal(): Int = buildTotal
 
     fun targetName(idx: Int): String = try { store.name(idx) } catch (_: Throwable) { "" }
 
@@ -190,17 +177,11 @@ class ScanEngine(
         listener.onResult(
             ScanResult(
                 storeIdx = sr.storeIdx,
-                tracked = sr.tracked,
                 status = sr.status,
-                quality = sr.quality,
-                inliers = sr.result.inliers,
-                matches = sr.result.matches,
                 weak = sr.quality < WEAK_QUALITY,
                 targetAspect = sr.targetAspect,
                 engineReady = sr.engineReady,
                 poseValid = sr.poseValid,
-                tsMs = sr.tsMs,
-                poseMs = sr.poseMs,
             ),
         )
     }
@@ -211,7 +192,6 @@ class ScanEngine(
             return
         }
         val gen = ++buildGen
-        building = true
         try {
             // 云端已登录时先补齐本地目标库；离线/未登录就直接用本地已有目标。
             try {
@@ -234,7 +214,6 @@ class ScanEngine(
                 if (scanner.isReady()) {
                     buildDone = scanner.buildDone()
                     buildTotal = scanner.buildTotal()
-                    building = false
                     ready.set(true)
                     listener.onReady()
                     return
@@ -252,7 +231,6 @@ class ScanEngine(
                     // 停在稳定态，等目标库版本变化再重建，避免原地反复重试。
                     buildDone = scanner.buildDone()
                     buildTotal = scanner.buildTotal()
-                    building = false
                     ready.set(true)
                     listener.onReady()
                     return
@@ -263,8 +241,6 @@ class ScanEngine(
         } catch (t: Throwable) {
             Log.e(TAG, "scan engine init failed", t)
             listener.onStatus("扫描引擎初始化失败")
-        } finally {
-            if (gen == buildGen) building = false
         }
     }
 

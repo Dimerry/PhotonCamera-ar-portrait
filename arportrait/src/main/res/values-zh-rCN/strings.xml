@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="ar_target_scan_title">目标扫描</string>
-    <string name="ar_settings_title">AR 相册设置</string>
     <string name="ar_cloud_album_title">云端相册</string>
     <string name="ar_trash_title">回收站</string>
     <string name="ar_family_title">家庭</string>

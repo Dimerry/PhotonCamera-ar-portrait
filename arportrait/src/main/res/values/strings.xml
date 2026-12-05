@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="ar_target_scan_title">Target Scan</string>
-    <string name="ar_settings_title">AR Album Settings</string>
     <string name="ar_cloud_album_title">Cloud Album</string>
     <string name="ar_trash_title">Trash</string>
     <string name="ar_family_title">Family</string>
