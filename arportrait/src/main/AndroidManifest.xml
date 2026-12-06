@@ -25,12 +25,5 @@
             android:label="@string/ar_trash_title"
             android:screenOrientation="portrait"
             android:theme="@style/ArSettingsTheme" />
-
-        <activity
-            android:name=".FamilyActivity"
-            android:exported="false"
-            android:label="@string/ar_family_title"
-            android:screenOrientation="portrait"
-            android:theme="@style/ArSettingsTheme" />
     </application>
 </manifest>

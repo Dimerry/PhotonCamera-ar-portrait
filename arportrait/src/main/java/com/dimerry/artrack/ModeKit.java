@@ -6,7 +6,6 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Window;
-import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import androidx.core.view.WindowCompat;
@@ -97,17 +96,6 @@ public final class ModeKit {
         if (ctl != null) {
             ctl.setAppearanceLightStatusBars(!dark(a));
             ctl.setAppearanceLightNavigationBars(!dark(a));
-        }
-    }
-
-    /** 隐藏状态栏（信号/电量/时间），与相机、相册等沉浸页面一致；下滑可临时唤出。 */
-    public static void hideStatusBar(Activity a) {
-        Window w = a.getWindow();
-        WindowInsetsControllerCompat ctl = WindowCompat.getInsetsController(w, w.getDecorView());
-        if (ctl != null) {
-            ctl.hide(WindowInsetsCompat.Type.statusBars());
-            ctl.setSystemBarsBehavior(
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
         }
     }
 

@@ -88,6 +88,7 @@ import com.hinnka.mycamera.ui.gallery.GalleryScreen
 import com.hinnka.mycamera.ui.gallery.GalleryEditScreen
 import com.hinnka.mycamera.ui.settings.FilterManagementScreen
 import com.hinnka.mycamera.ui.settings.ArAccountScreen
+import com.hinnka.mycamera.ui.settings.FamilyScreen
 import com.hinnka.mycamera.ui.settings.FrameEditorScreen
 import com.hinnka.mycamera.ui.settings.FrameManagementScreen
 import com.hinnka.mycamera.ui.settings.PhantomPipCropScreen
@@ -118,6 +119,7 @@ object Routes {
     const val PHOTO_EDIT = "photo_edit"
     const val SETTINGS = "settings"
     const val AR_ACCOUNT = "ar_account"
+    const val FAMILY = "family"
     const val FILTER_MANAGEMENT = "filter_management?locateLutId={locateLutId}&videoLut={videoLut}"
     const val FRAME_MANAGEMENT = "frame_management"
     const val FRAME_EDITOR = "frame_editor?frameId={frameId}&imageFrame={imageFrame}"
@@ -884,6 +886,9 @@ fun NavigationHost(
                     onArAccountClick = {
                         navController.navigate(Routes.AR_ACCOUNT)
                     },
+                    onArFamilyClick = {
+                        navController.navigate(Routes.FAMILY)
+                    },
                     onArCloudAlbumClick = {
                         kotlinx.coroutines.MainScope().launch {
                             galleryViewModel.selectTab(com.hinnka.mycamera.viewmodel.GalleryTab.AR)
@@ -895,6 +900,16 @@ fun NavigationHost(
 
             composable(Routes.AR_ACCOUNT) {
                 ArAccountScreen(
+                    viewModel = cameraViewModel,
+                    onBack = {
+                        navController.popBackStack()
+                    }
+                )
+            }
+
+            composable(Routes.FAMILY) {
+                FamilyScreen(
+                    viewModel = cameraViewModel,
                     onBack = {
                         navController.popBackStack()
                     }
