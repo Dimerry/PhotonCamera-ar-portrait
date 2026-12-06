@@ -38,6 +38,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 import kotlin.math.roundToInt
@@ -49,6 +50,8 @@ private const val BlurLevelCount = 4
 private const val BlurSigma = 5f
 private const val BlurEnterDurationMillis = 80
 private const val BlurExitDurationMillis = 240
+// 相机 HAL 在某些机型的超广角端点会短暂卡住首帧；超时后先撤掉冻结帧，避免整页交互被锁死。
+private const val LensSwitchFirstFrameTimeoutMillis = 3000L
 
 /** Owns the frozen viewfinder independently of camera / SurfaceView recreation. */
 internal class LensSwitchTransitionState(
@@ -118,33 +121,64 @@ internal class LensSwitchTransitionState(
                     }
                     val timestampBeforeSwitch = stateBeforeSwitch.previewFirstFrameTimestampNs
                     request.onSwitch()
-                    coroutineScope {
+                    val releaseOverlay = coroutineScope {
                         val animation = launch { animateSnapshotTo(request.targetZoom) }
                         snapshotAnimationJob = animation
-                        val readyState = viewModel.state.first {
-                            it.currentCameraId == request.cameraId && it.isPreviewActive &&
-                                it.previewFirstFrameTimestampNs != null &&
-                                it.previewFirstFrameTimestampNs != timestampBeforeSwitch
-                        }
-                        // Follow the current SurfaceView if preview dimensions change.
-                        val rendered = CompletableDeferred<Unit>()
-                        val waiter = launch {
-                            snapshotFlow { viewModel.glSurfaceView }.collectLatest { preview ->
-                                if (preview != null) {
-                                    preview.awaitPreviewFrame(readyState.previewFirstFrameTimestampNs!!)
-                                    rendered.complete(Unit)
-                                }
+                        val readyState = withTimeoutOrNull(LensSwitchFirstFrameTimeoutMillis) {
+                            viewModel.state.first {
+                                it.currentCameraId == request.cameraId && it.isPreviewActive &&
+                                    it.previewFirstFrameTimestampNs != null &&
+                                    it.previewFirstFrameTimestampNs != timestampBeforeSwitch
                             }
                         }
-                        try {
-                            rendered.await()
-                        } finally {
-                            waiter.cancel()
+                        if (readyState == null) {
+                            PLog.w(
+                                "LensSwitchTransition",
+                                "Timed out waiting for preview frame of ${request.cameraId}; releasing overlay"
+                            )
+                            pendingRequest = null
+                            animation.cancel()
+                            animation.join()
+                            snapshotAnimationJob = null
+                            true
+                        } else {
+                            // Follow the current SurfaceView if preview dimensions change.
+                            val rendered = CompletableDeferred<Unit>()
+                            val waiter = launch {
+                                snapshotFlow { viewModel.glSurfaceView }.collectLatest { preview ->
+                                    if (preview != null) {
+                                        preview.awaitPreviewFrame(readyState.previewFirstFrameTimestampNs!!)
+                                        rendered.complete(Unit)
+                                    }
+                                }
+                            }
+                            val frameRendered = withTimeoutOrNull(LensSwitchFirstFrameTimeoutMillis) {
+                                try {
+                                    rendered.await()
+                                } finally {
+                                    waiter.cancel()
+                                }
+                                true
+                            } ?: false
+                            if (!frameRendered) {
+                                PLog.w(
+                                    "LensSwitchTransition",
+                                    "Timed out waiting for rendered frame of ${request.cameraId}; releasing overlay"
+                                )
+                                pendingRequest = null
+                                animation.cancel()
+                                animation.join()
+                                snapshotAnimationJob = null
+                                true
+                            } else {
+                                if (pendingRequest != null) animation.cancel()
+                                animation.join()
+                                snapshotAnimationJob = null
+                                false
+                            }
                         }
-                        if (pendingRequest != null) animation.cancel()
-                        animation.join()
-                        snapshotAnimationJob = null
                     }
+                    if (releaseOverlay) break
                 }
                 acceptsQueuedRequest = false
                 // Renderer callbacks run before GLSurfaceView swaps buffers.

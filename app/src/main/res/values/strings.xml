@@ -62,7 +62,7 @@
     <string name="video_option_off">Off</string>
     <string name="video_aspect_16_9">16:9</string>
     <string name="video_aspect_21_9">21:9</string>
-    <string name="video_aspect_2_3">2:3</string>
+    <string name="video_aspect_3_2">3:2</string>
     <string name="video_aspect_1_1">1:1</string>
     <string name="video_aspect_open_gate">Open Gate</string>
     <string name="video_resolution_max">MAX</string>
@@ -897,11 +897,6 @@
     <string name="current_camera">Current Camera</string>
 
     <!-- About & Donation -->
-    <string name="settings_community_group">Community Group</string>
-    <string name="settings_community_group_telegram_description">Telegram: https://t.me/photoncameraapp</string>
-    <string name="settings_community_group_qq_description">QQ Group: 569605452</string>
-    <string name="settings_donation">Donation</string>
-    <string name="settings_donation_description">Support the development of Photon Camera</string>
     <string name="settings_check_update">Check for Updates</string>
     <string name="settings_check_update_description">Current version: %1$s</string>
     <string name="settings_check_update_running">Checking and downloading updates...</string>
@@ -1168,6 +1163,13 @@
     <string name="reference_photo_set_success">Set as reference photo. It will display in next edit!</string>
     <string name="zoom_in">Enlarge</string>
     <string name="zoom_out">Shrink</string>
+    <string name="video_zoom_rocker">Video electronic zoom</string>
+    <string name="video_zoom_rocker_state_idle">Standby</string>
+    <string name="video_zoom_rocker_state_wide">Zoom out</string>
+    <string name="video_zoom_rocker_state_tele">Zoom in</string>
+    <string name="video_zoom_speed_slow">S</string>
+    <string name="video_zoom_speed_medium">M</string>
+    <string name="video_zoom_speed_fast">F</string>
     <string name="close">Close</string>
 
     <!-- LUT Synthesis -->

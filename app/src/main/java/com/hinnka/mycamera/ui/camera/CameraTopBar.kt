@@ -91,15 +91,17 @@ fun CameraTopBar(
             onClick = onFlashToggle
         ) {
             Icon(
-                imageVector = when (flashMode) {
-                    0 -> AppIcons.FlashOff
-                    1 -> AppIcons.FlashOn
-                    2 -> AppIcons.FlashlightOn
+                imageVector = when {
+                    // 扫描模式只有「补光常亮 / 关闭」两档，图标统一用手电筒。
+                    scanMode -> if (flashMode == 2) AppIcons.FlashlightOn else AppIcons.FlashlightOff
+                    flashMode == 0 -> AppIcons.FlashOff
+                    flashMode == 1 -> AppIcons.FlashOn
+                    flashMode == 2 -> AppIcons.FlashlightOn
                     else -> AppIcons.FlashOff
                 },
                 modifier = Modifier.size(20.dp).autoRotate(),
                 contentDescription = stringResource(R.string.flash),
-                tint = Color.White
+                tint = if (scanMode && flashMode == 2) AccentColor else Color.White
             )
         }
 

@@ -63,6 +63,9 @@ private val ZoomBarHeight = 50.dp
 private val ZoomBarTrackHeight = 32.dp
 private val ZoomBarReadoutHeight = 18.dp
 private val LensSelectorWidth = 120.dp
+private val VideoZoomRockerTopInset = 33.dp
+private val VideoZoomRockerBarHeight =
+    VideoZoomRockerTopInset + VideoZoomRockerTotalHeight + 2.dp
 private const val ZoomDragSensitivity = 0.0045f
 private const val ZoomRingVisibleRatioRange = 2.6f
 
@@ -134,6 +137,10 @@ fun ZoomControlBar(
     onZoomStopClick: (Float) -> Unit,
     onLensSwitch: (String) -> Unit,
     onMeteringModeChange: (MeteringMode) -> Unit,
+    showVideoZoomRocker: Boolean = false,
+    videoZoomRockerEnabled: Boolean = true,
+    videoZoomRockerSpeed: VideoZoomRockerSpeed = VideoZoomRockerSpeed.Fast,
+    onVideoZoomRockerSpeedChange: (VideoZoomRockerSpeed) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val currentCamera = availableCameras.find { it.cameraId == currentCameraId }
@@ -238,117 +245,144 @@ fun ZoomControlBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(ZoomBarHeight)
-            .pointerInput(isCameraReady, minZoom, maxZoom) {
-                if (!isCameraReady) return@pointerInput
-                detectHorizontalDragGestures(
-                    onDragStart = { isDragging = true },
-                    onHorizontalDrag = { change, dragAmount ->
-                        change.consume()
-                        val newZoom = (
-                            internalZoomRatio *
-                                exp(-dragAmount.toDouble() * ZoomDragSensitivity)
-                            ).toFloat().coerceIn(minZoom, maxZoom)
-                        internalZoomRatio = newZoom
-                        onZoomChange(newZoom)
-                    },
-                    onDragEnd = {
-                        isDragging = false
-                        settleZoom()
-                    },
-                    onDragCancel = {
-                        isDragging = false
-                        settleZoom()
-                    }
-                )
-            }
+            .height(if (showVideoZoomRocker) VideoZoomRockerBarHeight else ZoomBarHeight)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(ZoomBarTrackHeight),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LensSelector(
-                    choices = lensChoices,
-                    currentCamera = currentCamera,
-                    currentCameraId = currentCameraId,
-                    onLensClick = { choice ->
-                        if (choice.camera.cameraId == currentCameraId) {
-                            onZoomStopClick(
-                                choice.camera.displayIntrinsicZoomRatio
-                                    .takeIf { it > 0f } ?: 1f
-                            )
-                        } else {
-                            onLensSwitch(choice.camera.cameraId)
+        // 拖拽变焦只覆盖原本的变焦条区域；电子变焦块作为同层节点处理自己的手势。
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(ZoomBarHeight)
+                .pointerInput(isCameraReady, videoZoomRockerEnabled, minZoom, maxZoom) {
+                    if (!isCameraReady || !videoZoomRockerEnabled) return@pointerInput
+                    detectHorizontalDragGestures(
+                        onDragStart = { isDragging = true },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            val newZoom = (
+                                internalZoomRatio *
+                                    exp(-dragAmount.toDouble() * ZoomDragSensitivity)
+                                ).toFloat().coerceIn(minZoom, maxZoom)
+                            internalZoomRatio = newZoom
+                            onZoomChange(newZoom)
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            settleZoom()
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            settleZoom()
                         }
-                    },
-                    modifier = Modifier
-                        .width(LensSelectorWidth)
-                        .fillMaxHeight()
-                )
-
-                Spacer(modifier = Modifier.width(4.dp))
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!isCameraReady) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = AccentColor,
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        ZoomContinuousRuler(
-                            zoomRatio = internalZoomRatio,
-                            minZoom = minZoom,
-                            maxZoom = maxZoom,
-                            cameraIntrinsic = cameraIntrinsic,
-                            cameraFocalBase = cameraFocalBase,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(4.dp))
-
-                MeteringModeButton(
-                    mode = cameraState.meteringMode,
-                    onModeChange = onMeteringModeChange,
-                    enabled = !cameraState.videoRecordingState.isRecording &&
-                        !cameraState.videoRecordingState.isProcessing
-                )
-            }
-
-            // 当前焦距：固定在变焦环下方
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(ZoomBarReadoutHeight)
-                    .padding(start = LensSelectorWidth + 4.dp, end = 36.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                if (isCameraReady) {
-                    Text(
-                        text = formatFocalLengthMm(internalZoomRatio, cameraIntrinsic, cameraFocalBase),
-                        style = TextStyle(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AccentColor,
-                            textAlign = TextAlign.Center,
-                            shadow = ViewfinderTextShadow
-                        ),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Clip
                     )
                 }
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(ZoomBarTrackHeight),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LensSelector(
+                        choices = lensChoices,
+                        currentCamera = currentCamera,
+                        currentCameraId = currentCameraId,
+                        onLensClick = { choice ->
+                            if (choice.camera.cameraId == currentCameraId) {
+                                onZoomStopClick(
+                                    choice.camera.displayIntrinsicZoomRatio
+                                        .takeIf { it > 0f } ?: 1f
+                                )
+                            } else {
+                                onLensSwitch(choice.camera.cameraId)
+                            }
+                        },
+                        modifier = Modifier
+                            .width(LensSelectorWidth)
+                            .fillMaxHeight()
+                    )
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!isCameraReady) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = AccentColor,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            ZoomContinuousRuler(
+                                zoomRatio = internalZoomRatio,
+                                minZoom = minZoom,
+                                maxZoom = maxZoom,
+                                cameraIntrinsic = cameraIntrinsic,
+                                cameraFocalBase = cameraFocalBase,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    MeteringModeButton(
+                        mode = cameraState.meteringMode,
+                        onModeChange = onMeteringModeChange,
+                        enabled = !cameraState.videoRecordingState.isRecording &&
+                            !cameraState.videoRecordingState.isProcessing
+                    )
+                }
+
+                // 当前焦距：固定在变焦环下方
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(ZoomBarReadoutHeight)
+                        .padding(start = LensSelectorWidth + 4.dp, end = 36.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isCameraReady) {
+                        Text(
+                            text = formatFocalLengthMm(internalZoomRatio, cameraIntrinsic, cameraFocalBase),
+                            style = TextStyle(
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AccentColor,
+                                textAlign = TextAlign.Center,
+                                shadow = ViewfinderTextShadow
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Clip
+                        )
+                    }
+                }
             }
+        }
+
+        // 视频拍摄的电子变焦块：紧贴三个镜头图标下方，三档胶囊拨杆。
+        if (showVideoZoomRocker) {
+            VideoZoomRocker(
+                zoomRatio = internalZoomRatio,
+                minZoom = minZoom,
+                maxZoom = maxZoom,
+                speed = videoZoomRockerSpeed,
+                onSpeedChange = onVideoZoomRockerSpeedChange,
+                onZoomChange = { zoom ->
+                    internalZoomRatio = zoom
+                    onZoomChange(zoom)
+                },
+                enabled = isCameraReady && videoZoomRockerEnabled,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = VideoZoomRockerTopInset, start = 4.dp)
+                    .width(LensSelectorWidth)
+            )
         }
     }
 }
@@ -533,13 +567,6 @@ private fun zoomForFocal(
     return cameraIntrinsic * (focal / cameraFocalBase)
 }
 
-private fun niceFocalStep(rawStep: Float): Float {
-    val steps = floatArrayOf(
-        0.5f, 1f, 2f, 5f, 10f, 20f, 25f, 50f, 100f, 200f, 500f, 1000f
-    )
-    return steps.firstOrNull { it >= rawStep } ?: steps.last()
-}
-
 @Composable
 private fun ZoomContinuousRuler(
     zoomRatio: Float,
@@ -592,38 +619,64 @@ private fun ZoomContinuousRuler(
             shadow = ViewfinderTextShadow
         )
 
-        // 主刻度：只显示当前镜头真实存在的焦距段，不凭空补 12mm 之类的段
+        // 主刻度：只显示当前镜头真实存在的标准焦距段，不凭空补 12mm 之类的段。
+        // 标准焦距（70/85/100…）用长线 + 标签；镜头首尾的非标准焦距用短线，
+        // 两者位置重叠时优先保留标准焦距。
         val standardFocals = listOf(
             10f, 12f, 14f, 16f, 18f, 20f, 24f, 28f, 35f, 40f, 50f, 70f,
             85f, 100f, 135f, 200f, 250f, 300f, 400f, 500f, 600f, 800f
         ).filter { it >= focalMin - 0.5f && it <= focalMax + 0.5f }
 
-        val majorFocals = buildList {
-            addAll(standardFocals)
-            if (standardFocals.none { abs(it - focalMin) < 0.5f }) add(focalMin)
-            if (standardFocals.none { abs(it - focalMax) < 0.5f }) add(focalMax)
-            // 常用重点焦段（在范围内时强制标记；24mm 是广角/标准交界常用焦段）
-            listOf(24f, 28f, 35f, 50f).forEach { key ->
-                if (key >= focalMin - 0.8f && key <= focalMax + 0.8f && none { abs(it - key) < 0.5f }) add(key)
+        val majorFocals = standardFocals.distinct().sorted()
+        val boundaryLabelStyle = labelStyle.copy(
+            fontSize = 8.sp,
+            color = Color.White.copy(alpha = 0.75f)
+        )
+        val placedLabelRanges = mutableListOf<ClosedFloatingPointRange<Float>>()
+        val majorTickXs = mutableListOf<Float>()
+
+        fun placeLabel(
+            text: String,
+            centerX: Float,
+            style: TextStyle
+        ) {
+            val textLayout = textMeasurer.measure(
+                text = text,
+                style = style,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip
+            )
+            val labelLeft = centerX - textLayout.size.width.toFloat() / 2f
+            val labelRight = labelLeft + textLayout.size.width.toFloat()
+            val overlaps = placedLabelRanges.any {
+                labelLeft <= it.endInclusive + 1.dp.toPx() &&
+                    labelRight >= it.start - 1.dp.toPx()
             }
-            // 广角端常见边界 24mm：若焦段终点接近 24mm，确保标出
-            if (focalMax in 22f..26f && none { abs(it - 24f) < 0.6f }) add(24f)
-        }.distinct().sorted()
+            if (labelLeft >= 0f && labelRight <= width && !overlaps) {
+                drawText(
+                    textLayoutResult = textLayout,
+                    topLeft = Offset(centerX - textLayout.size.width / 2f, 0f)
+                )
+                placedLabelRanges.add(labelLeft..labelRight)
+            }
+        }
 
-        var lastLabelRight = -2.dp.toPx()
-
-        majorFocals.forEach { focal ->
+        fun tickX(focal: Float): Float? {
             val zRaw = zoomForFocal(focal, cameraIntrinsic, cameraFocalBase)
             val z = when {
                 zRaw < safeMin && focal >= focalMin - 1.0f -> safeMin
                 zRaw > safeMax && focal <= focalMax + 1.0f -> safeMax
                 else -> zRaw
             }
-            if (z < safeMin - 0.001f || z > safeMax + 0.001f) return@forEach
-            if (z < minVisibleZoom || z > maxVisibleZoom) return@forEach
+            if (z < safeMin - 0.001f || z > safeMax + 0.001f) return null
+            if (z < minVisibleZoom || z > maxVisibleZoom) return null
             val x = zoomToX(z)
-            if (x < 0f || x > width) return@forEach
+            return x.takeIf { it in 0f..width }
+        }
 
+        majorFocals.forEach { focal ->
+            val x = tickX(focal) ?: return@forEach
             val tickHeight = 12.dp.toPx()
             val tickWidth = 1.3.dp.toPx()
             drawRect(
@@ -631,53 +684,53 @@ private fun ZoomContinuousRuler(
                 topLeft = Offset(x - tickWidth / 2f, height - tickHeight),
                 size = Size(tickWidth, tickHeight)
             )
-
-            val label = focal.roundToInt().toString()
-            val textLayout = textMeasurer.measure(
-                text = label,
-                style = labelStyle,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Clip
-            )
-            val labelLeft = x - textLayout.size.width.toFloat() / 2f
-            val labelRight = labelLeft + textLayout.size.width.toFloat()
-            if (
-                labelLeft >= 0f &&
-                labelRight <= width &&
-                labelLeft > lastLabelRight + 1.dp.toPx()
-            ) {
-                drawText(
-                    textLayoutResult = textLayout,
-                    topLeft = Offset(x - textLayout.size.width / 2f, 0f)
-                )
-                lastLabelRight = labelRight
-            }
+            majorTickXs.add(x)
+            placeLabel(focal.roundToInt().toString(), x, labelStyle)
         }
 
-        // 细刻度：按当前镜头焦距段自动选择整齐的毫米间隔
-        val minorFocalStep = niceFocalStep((focalMax - focalMin) / 28f)
-        var focal = kotlin.math.floor(focalMin / minorFocalStep) * minorFocalStep
-        while (focal <= focalMax) {
-            val z = zoomForFocal(focal, cameraIntrinsic, cameraFocalBase)
-            if (z >= safeMin - 0.001f && z <= safeMax + 0.001f &&
-                z >= minVisibleZoom && z <= maxVisibleZoom
-            ) {
-                val x = zoomToX(z)
-                if (x in 0f..width) {
-                    val isMajor = majorFocals.any { abs(it - focal) < minorFocalStep * 0.5f }
-                    if (!isMajor) {
-                        val tickHeight = 6.dp.toPx()
-                        val tickWidth = 1.dp.toPx()
-                        drawRect(
-                            color = Color.White.copy(alpha = 0.4f),
-                            topLeft = Offset(x - tickWidth / 2f, height - tickHeight),
-                            size = Size(tickWidth, tickHeight)
-                        )
-                    }
+        // 镜头首尾焦距：短线 + 小标签；若附近已有标准刻度，按“标准优先”整段跳过。
+        val boundaryTickXs = mutableListOf<Float>()
+        val boundarySuppressGap = 2.dp.toPx()
+        listOf(focalMin, focalMax).distinct().forEach { focal ->
+            val x = tickX(focal) ?: return@forEach
+            if (majorTickXs.any { abs(it - x) < boundarySuppressGap }) return@forEach
+            boundaryTickXs.add(x)
+            val tickHeight = 8.dp.toPx()
+            val tickWidth = 1.dp.toPx()
+            drawRect(
+                color = Color.White.copy(alpha = 0.7f),
+                topLeft = Offset(x - tickWidth / 2f, height - tickHeight),
+                size = Size(tickWidth, tickHeight)
+            )
+            placeLabel(focal.roundToInt().toString(), x, boundaryLabelStyle)
+        }
+
+        // 细刻度：按对数倍率等距生成，屏幕上的间距恒定。
+        // 用等焦距步长时，在对数刻度尺上会一端稀疏一端密集，看起来不均匀。
+        val minorLogStep = ln(ZoomRingVisibleRatioRange.toDouble()) / 28.0
+        val minorStep = exp(minorLogStep).toFloat()
+        val minorStartZoom = maxOf(minVisibleZoom, safeMin)
+        val minorEndZoom = minOf(maxVisibleZoom, safeMax)
+        var minorPower = kotlin.math.ceil(ln(minorStartZoom.toDouble()) / minorLogStep)
+        var minorZoom = exp(minorPower * minorLogStep).toFloat()
+        val majorTickMinGap = 3.dp.toPx()
+        while (minorZoom <= minorEndZoom + 0.0001f) {
+            if (minorZoom >= safeMin - 0.0001f) {
+                val x = zoomToX(minorZoom)
+                if (x in 0f..width &&
+                    majorTickXs.none { abs(it - x) < majorTickMinGap } &&
+                    boundaryTickXs.none { abs(it - x) < majorTickMinGap }
+                ) {
+                    val tickHeight = 6.dp.toPx()
+                    val tickWidth = 1.dp.toPx()
+                    drawRect(
+                        color = Color.White.copy(alpha = 0.4f),
+                        topLeft = Offset(x - tickWidth / 2f, height - tickHeight),
+                        size = Size(tickWidth, tickHeight)
+                    )
                 }
             }
-            focal += minorFocalStep
+            minorZoom *= minorStep
         }
 
         // 中心指示器：原设计
@@ -700,5 +753,6 @@ private fun formatFocalLengthMm(
     cameraIntrinsic: Float,
     cameraFocalBase: Float
 ): String {
-    return "${focalAt(zoomRatio, cameraIntrinsic, cameraFocalBase).roundToInt()}mm"
+    val focal = focalAt(zoomRatio, cameraIntrinsic, cameraFocalBase)
+    return String.format(java.util.Locale.US, "%.1fmm", focal)
 }

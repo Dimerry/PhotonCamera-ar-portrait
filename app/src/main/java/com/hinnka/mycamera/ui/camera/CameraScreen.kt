@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import kotlin.math.abs
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.offset
 import com.hinnka.mycamera.ui.prefs.rememberUserPreferencesRepository
 import com.hinnka.mycamera.data.UserPreferences
@@ -77,7 +78,6 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -156,6 +156,7 @@ private val CameraState.canChangeUltraHighResolutionMode: Boolean
 private const val InitialPreviewTransitionDelayMillis = 150L
 private const val PreviewTransitionRevealDurationMillis = 800
 private const val ZoomStopAnimationCompletionThreshold = 0.001f
+private const val ZoomInputEpsilon = 0.0005f
 private const val RawCaptureTapDebounceMillis = 1000L
 private const val DefaultShutterSpeedNs = 1_000_000_000f / 60f
 private const val DefaultIso = 100f
@@ -322,6 +323,12 @@ fun CameraScreen(
     var captureAnimationJob by remember { mutableStateOf<Job?>(null) }
     var cameraScreenBounds by remember { mutableStateOf<Rect?>(null) }
     var lutBackdropBottomLeft by remember { mutableStateOf(Offset.Unspecified) }
+    var videoZoomRockerSpeedName by rememberSaveable {
+        mutableStateOf(VideoZoomRockerSpeed.Fast.name)
+    }
+    val videoZoomRockerSpeed = VideoZoomRockerSpeed.entries
+        .firstOrNull { it.name == videoZoomRockerSpeedName }
+        ?: VideoZoomRockerSpeed.Fast
     var previewBounds by remember { mutableStateOf<Rect?>(null) }
     var viewfinderAreaBounds by remember { mutableStateOf<Rect?>(null) }
     var zoomBarBounds by remember { mutableStateOf<Rect?>(null) }
@@ -685,7 +692,7 @@ fun CameraScreen(
         val intrinsic = camera.displayIntrinsicZoomRatio.takeIf { it > 0f }
             ?: camera.intrinsicZoomRatio.takeIf { it > 0f }
             ?: 1f
-        val minZoom = camera.minZoom * intrinsic
+        val minZoom = maxOf(camera.minZoom, 1f) * intrinsic
         val physicalMaxZoom = camera.maxZoom * intrinsic
         val sortedBack = state.availableCameras
             .filter { it.lensType == com.hinnka.mycamera.camera.LensType.BACK_ULTRA_WIDE ||
@@ -701,10 +708,15 @@ fun CameraScreen(
     }
 
     fun setZoomWithPreviewTransition(targetZoom: Float) {
+        // 镜头/预览切换期间不接受新的变焦，避免高频请求干扰相机重开或首帧到达。
+        if (previewTransitionActive || lensSwitchTransition.isActive) return
         lensSwitchTransition.cancelPendingSwitch()
         cancelZoomStopAnimation()
         val range = currentLensZoomRange() ?: return
-        viewModel.setZoomRatio(targetZoom.coerceIn(range.start, range.endInclusive))
+        val clampedZoom = targetZoom.coerceIn(range.start, range.endInclusive)
+        // 已经在目标值时不再重建预览请求；电子变焦块顶到镜头端点时会停在这里。
+        if (abs(clampedZoom - viewModel.zoomRatioByMain) <= ZoomInputEpsilon) return
+        viewModel.setZoomRatio(clampedZoom)
     }
 
     fun animateZoomStopWithPreviewTransition(targetZoom: Float) {
@@ -1042,7 +1054,7 @@ fun CameraScreen(
                 recordingElapsedMs = state.videoRecordingState.elapsedMs,
                 flashMode = state.flashMode,
                 onFlashToggle = {
-                    viewModel.toggleFlash()
+                    if (scanMode) viewModel.toggleScanTorch() else viewModel.toggleFlash()
                 },
                 timerSeconds = state.timerSeconds,
                 onTimerToggle = { viewModel.toggleTimer() },
@@ -1093,6 +1105,11 @@ fun CameraScreen(
                     onZoomStopClick = { animateZoomStopWithPreviewTransition(it) },
                     onLensSwitch = { lensId -> switchToLensWithPreviewTransition(lensId) },
                     onMeteringModeChange = ::updateMeteringMode,
+                    showVideoZoomRocker = isVideoMode && !scanMode,
+                    videoZoomRockerEnabled = !previewTransitionActive &&
+                        !lensSwitchTransition.isActive,
+                    videoZoomRockerSpeed = videoZoomRockerSpeed,
+                    onVideoZoomRockerSpeedChange = { videoZoomRockerSpeedName = it.name },
                     modifier = Modifier
                         .fillMaxWidth()
                         .onGloballyPositioned { coordinates ->
@@ -1525,11 +1542,12 @@ fun CameraScreen(
 
                     LensSwitchTransitionOverlay(lensSwitchTransition, Modifier.fillMaxSize())
 
-                    val showLivePhotoIndicator = state.isLivePhotoEnabled
+                    // 动态照片不再在取景框右上角叠加提示，避免与测光按钮重叠；
+                    // 开启状态只由顶栏动态照片按钮的金色高亮表示。
                     val showVirtualApertureIndicator =
                         state.captureMode != CaptureMode.VIDEO &&
                             state.isVirtualApertureEnabled
-                    if (showLivePhotoIndicator || showVirtualApertureIndicator) {
+                    if (showVirtualApertureIndicator) {
                         Column(
                             modifier = Modifier
                                 .padding(
@@ -1540,41 +1558,24 @@ fun CameraScreen(
                             horizontalAlignment = Alignment.End,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            if (showLivePhotoIndicator) {
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.8f),
-                                    shape = CircleShape
-                                ) {
-                                    Icon(
-                                        painterResource(R.drawable.ic_live_photo),
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier
-                                            .padding(4.dp)
-                                            .size(18.dp)
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(
+                                        R.string.virtual_aperture_viewfinder_hint,
+                                        formatVirtualApertureFStop(state.virtualAperture)
+                                    ),
+                                    color = Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    style = TextStyle(shadow = ViewfinderTextShadow),
+                                    modifier = Modifier.padding(
+                                        horizontal = 6.dp,
+                                        vertical = 3.dp
                                     )
-                                }
-                            }
-                            if (showVirtualApertureIndicator) {
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.2f),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(
-                                            R.string.virtual_aperture_viewfinder_hint,
-                                            formatVirtualApertureFStop(state.virtualAperture)
-                                        ),
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        style = TextStyle(shadow = ViewfinderTextShadow),
-                                        modifier = Modifier.padding(
-                                            horizontal = 6.dp,
-                                            vertical = 3.dp
-                                        )
-                                    )
-                                }
+                                )
                             }
                         }
                     }
@@ -1600,12 +1601,12 @@ fun CameraScreen(
                                 histogram = state.histogram,
                                 modifier = Modifier
                                     .padding(
-                                        start = 8.dp,
+                                        end = 8.dp,
                                         top = viewfinderTopOverlayPadding + 44.dp
                                     )
                                     .size(80.dp, 40.dp)
-                                    .align(Alignment.TopStart)
-                                    .autoRotate(dx = -20.dp, dy = 20.dp)
+                                    .align(Alignment.TopEnd)
+                                    .autoRotate(dx = 20.dp, dy = 20.dp)
                             )
                         }
 
@@ -1832,6 +1833,7 @@ fun CameraScreen(
                     }
                 } else null,
                 presentation = LutSelectorPresentation.Expanded,
+                openBottomEdge = false,
                 showExpandedOptions = showOptions,
                 scrollCaption = filterPanelVisible,
                 cameraBackdrop = panelBackdrop,
@@ -1852,6 +1854,9 @@ fun CameraScreen(
                 multipleExposureState = multipleExposureState,
                 onGalleryThumbnailBoundsChanged = { bounds ->
                     galleryThumbnailBounds = bounds
+                },
+                onFilterPanelAnchorChanged = { bottomLeft ->
+                    lutBackdropBottomLeft = bottomLeft
                 },
                 onFilterClick = {
                     if (activePanel == ActivePanel.FILTERS) {
@@ -2067,12 +2072,7 @@ fun CameraScreen(
                 CameraBottomControlsLayout(
                 viewfinderBottom = viewfinderTop + cardHeight,
                 capturePlacement = capturePlacement,
-                modifier = Modifier.fillMaxSize().onGloballyPositioned { coordinates ->
-                    val bottomPadding = with(density) { CameraControlsLayoutDefaults.BottomPadding.roundToPx() }
-                    // The expanded panel ends at the bottom of the controls, above their padding.
-                    lutBackdropBottomLeft = coordinates.positionInRoot() +
-                        Offset(0f, (coordinates.size.height - bottomPadding).toFloat())
-                },
+                modifier = Modifier.fillMaxSize(),
                 // 焦距/变焦条已移到取景器内部顶端；底部不再保留它的布局高度。
                 zoomBar = {},
                 parameterRuler = {
@@ -2346,6 +2346,7 @@ private fun Controls(
     useMultipleExposure: Boolean,
     multipleExposureState: com.hinnka.mycamera.viewmodel.MultipleExposureSessionState,
     onGalleryThumbnailBoundsChanged: (Rect) -> Unit,
+    onFilterPanelAnchorChanged: (Offset) -> Unit,
     onFilterClick: () -> Unit,
     isFilterPanelOpen: Boolean,
     filterPanelTransition: Transition<Boolean>,
@@ -2390,7 +2391,11 @@ private fun Controls(
             modifier = Modifier.fillMaxWidth(),
         ) {
             BoxWithConstraints(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth()
+                    .onGloballyPositioned { coordinates ->
+                        // 滤镜面板从这一行的上方向上展开，玻璃背景以这里为底边采样。
+                        onFilterPanelAnchorChanged(coordinates.boundsInRoot().topLeft)
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 val isRecording = state.videoRecordingState.isRecording

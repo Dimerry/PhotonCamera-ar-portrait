@@ -16,7 +16,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
@@ -117,10 +116,6 @@ internal fun CameraCaptureControlsLayout(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val modeAlpha = transition.animateFloat(
-        transitionSpec = { tween(100, delayMillis = if (targetState) 0 else 100) },
-        label = "modeSwitcherAlpha",
-    ) { if (it) 0f else 1f }
     val panelAlpha = transition.animateFloat(
         transitionSpec = { tween(100, delayMillis = if (targetState) 100 else 0) },
         label = "lookPanelAlpha",
@@ -134,31 +129,28 @@ internal fun CameraCaptureControlsLayout(
             },
     ) { measurables, constraints ->
         val shutter = measurables[0].measure(constraints.copy(minHeight = 0))
-        val footerMaxHeight = if (constraints.hasBoundedHeight) {
-            (constraints.maxHeight - shutter.height).coerceAtLeast(0)
-        } else Constraints.Infinity
-        val footerConstraints = constraints.copy(minHeight = 0, maxHeight = footerMaxHeight)
-        val mode = measurables[1].measure(footerConstraints)
+        val mode = measurables[1].measure(constraints.copy(minHeight = 0))
         val panelVisible = transition.targetState || transition.currentState || transition.isRunning
-        val panel = if (panelVisible) measurables[2].measure(footerConstraints) else null
-        val footerHeight = maxOf(mode.height, panel?.height ?: 0)
-        placement.travelPx = footerHeight - mode.height
-        val height = constraints.constrainHeight(shutter.height + footerHeight)
+        val panel = if (panelVisible) {
+            measurables[2].measure(constraints.copy(minWidth = 0, minHeight = 0))
+        } else {
+            null
+        }
+        val panelHeight = panel?.height ?: 0
+
+        // 快门行和模式栏始终贴底；LUT/滤镜面板从快门行上方向上展开，
+        // 因此快门、相册缩略图和滤镜键的位置在展开/收起时都不移动。
+        placement.travelPx = 0
+        val height = constraints.constrainHeight(panelHeight + shutter.height + mode.height)
 
         layout(constraints.maxWidth, height) {
-            val shutterTop = height - shutter.height - footerHeight + placement.offsetY
-            shutter.placeRelativeWithLayer(0, shutterTop)
-            val footerTop = shutterTop + shutter.height
-            if (modeAlpha.value > 0f) {
-                mode.placeRelativeWithLayer(0, footerTop, zIndex = if (transition.targetState) 0f else 1f) {
-                    alpha = modeAlpha.value
-                }
-            }
             if (panel != null && panelAlpha.value > 0f) {
-                panel.placeRelativeWithLayer(0, footerTop, zIndex = if (transition.targetState) 1f else 0f) {
+                panel.placeRelativeWithLayer(0, 0, zIndex = 1f) {
                     alpha = panelAlpha.value
                 }
             }
+            shutter.placeRelative(0, panelHeight)
+            mode.placeRelative(0, panelHeight + shutter.height)
         }
     }
 }

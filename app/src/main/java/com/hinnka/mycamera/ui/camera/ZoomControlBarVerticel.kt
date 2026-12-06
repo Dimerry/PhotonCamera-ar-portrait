@@ -80,7 +80,9 @@ fun ZoomControlBarVerticel(
 
     val cameraState by viewModel.state.collectAsState()
     val minZoom = remember(cameraState.availableCameras) {
-        cameraState.availableCameras.filter { it.lensType != LensType.FRONT }.minOfOrNull { it.minZoom * it.displayIntrinsicZoomRatio } ?: 1f
+        cameraState.availableCameras.filter { it.lensType != LensType.FRONT }.minOfOrNull {
+            maxOf(it.minZoom, 1f) * it.displayIntrinsicZoomRatio
+        } ?: 1f
     }
     val maxZoom = remember(cameraState.availableCameras) {
         cameraState.availableCameras.filter { it.lensType != LensType.FRONT }.maxOfOrNull { it.maxZoom * it.displayIntrinsicZoomRatio } ?: 20f
@@ -613,8 +615,10 @@ fun ZoomContinuousRulerVertical(
  * 变焦倍率转换为35mm等效焦距
  */
 private fun zoomRatioToFocalLengthV(zoomRatio: Float, mainCamera: CameraInfo?): String {
-    if (mainCamera == null || mainCamera.focalLength35mmEquivalent <= 0) {
-        return (23f * zoomRatio).toInt().toString()
+    val focal = if (mainCamera == null || mainCamera.focalLength35mmEquivalent <= 0) {
+        23f * zoomRatio
+    } else {
+        mainCamera.focalLength35mmEquivalent * zoomRatio
     }
-    return (mainCamera.focalLength35mmEquivalent * zoomRatio).roundToInt().toString()
+    return String.format(java.util.Locale.US, "%.1f", focal)
 }

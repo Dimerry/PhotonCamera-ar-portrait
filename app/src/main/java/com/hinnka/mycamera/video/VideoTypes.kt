@@ -26,7 +26,7 @@ enum class CaptureMode {
 enum class VideoAspectRatio {
     RATIO_16_9,
     RATIO_21_9,
-    RATIO_2_3,
+    RATIO_3_2,
     RATIO_1_1,
     OPEN_GATE;
 
@@ -34,7 +34,7 @@ enum class VideoAspectRatio {
         return when (this) {
             RATIO_16_9 -> "16:9"
             RATIO_21_9 -> "21:9"
-            RATIO_2_3 -> "2:3"
+            RATIO_3_2 -> "3:2"
             RATIO_1_1 -> "1:1"
             OPEN_GATE -> "Open Gate"
         }
@@ -44,7 +44,7 @@ enum class VideoAspectRatio {
         return when (this) {
             RATIO_16_9 -> 9f / 16f
             RATIO_21_9 -> 9f / 21f
-            RATIO_2_3 -> 2f / 3f
+            RATIO_3_2 -> 2f / 3f
             RATIO_1_1 -> 1f
             OPEN_GATE -> openGatePortraitAspectRatio
         }
