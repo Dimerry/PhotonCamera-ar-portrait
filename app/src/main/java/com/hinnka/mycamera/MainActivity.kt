@@ -98,7 +98,6 @@ import com.hinnka.mycamera.ui.settings.PresetEditorScreen
 import com.hinnka.mycamera.ui.settings.PresetManagementScreen
 import com.hinnka.mycamera.ui.theme.PhotonCameraTheme
 import com.hinnka.mycamera.update.AppUpdateManager
-import com.hinnka.mycamera.utils.BuglyHelper
 import com.hinnka.mycamera.utils.DeviceUtil
 import com.hinnka.mycamera.utils.OrientationObserver
 import com.hinnka.mycamera.utils.PLog
@@ -662,9 +661,6 @@ fun NavigationHost(
             currentRoute == Routes.GALLERY
     ) {
         onExternalGalleryReviewBack()
-    }
-    navController.addOnDestinationChangedListener { _, destination, _ ->
-        BuglyHelper.setUserScene(context, destination.route.hashCode())
     }
     val containerSize = LocalWindowInfo.current.containerSize
     cameraViewModel.isExpanded =

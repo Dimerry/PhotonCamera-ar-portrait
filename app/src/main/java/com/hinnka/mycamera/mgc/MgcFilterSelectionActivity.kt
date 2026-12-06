@@ -146,7 +146,7 @@ class MgcFilterSelectionActivity : AppCompatActivity() {
 
     companion object {
         const val ACTION_SELECT_MGC_LOOK =
-            "com.hinnka.mycamera.action.SELECT_MGC_LOOK"
+            "com.dimerry.photoncamera.action.SELECT_MGC_LOOK"
         private const val TAG = "MgcFilterSelection"
     }
 }

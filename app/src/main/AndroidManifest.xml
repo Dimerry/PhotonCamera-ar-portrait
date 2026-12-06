@@ -195,7 +195,7 @@
                 android:launchMode="singleTop"
                 android:theme="@style/Theme.MyCamera.Transparent">
             <intent-filter>
-                <action android:name="com.hinnka.mycamera.action.SELECT_MGC_LOOK" />
+                <action android:name="com.dimerry.photoncamera.action.SELECT_MGC_LOOK" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>

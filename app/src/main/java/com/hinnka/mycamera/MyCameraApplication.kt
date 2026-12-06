@@ -11,7 +11,6 @@ import com.hinnka.mycamera.phantom.PhantomShortcutActivity
 import com.hinnka.mycamera.raw.RawColorCalibrationPolicy
 import com.hinnka.mycamera.screencapture.PhantomPipPreviewCoordinator
 import com.hinnka.mycamera.update.AppUpdateManager
-import com.hinnka.mycamera.utils.BuglyHelper
 import com.hinnka.mycamera.utils.DeviceUtil
 import com.hinnka.mycamera.utils.PLog
 import com.hinnka.mycamera.utils.StartupTrace
@@ -31,9 +30,6 @@ class MyCameraApplication : Application() {
         instance = this
         com.dimerry.artrack.Trace.init(this)
         com.dimerry.artrack.CrashLog.install(this)
-        StartupTrace.measure("BuglyHelper.init") {
-            BuglyHelper.init(this)
-        }
         val contentRepository = ContentRepository.getInstance(this)
         StartupTrace.measure("ContentRepository.initialize") {
             contentRepository.initialize()

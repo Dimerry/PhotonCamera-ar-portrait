@@ -11,11 +11,11 @@ android {
     ndkVersion = "29.0.14206865"
 
     defaultConfig {
-        applicationId = "com.hinnka.mycamera"
+        applicationId = "com.dimerry.photoncamera"
         minSdk = 30
         targetSdk = 36
-        versionCode = 214
-        versionName = "1.29.2.3"
+        versionCode = 215
+        versionName = "1.29.2.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         
@@ -185,12 +185,6 @@ dependencies {
 
     implementation(libs.okhttp)
     implementation(libs.gson)
-
-    // Bugly for default flavor
-    "defaultImplementation"(libs.bugly.crashreport)
-    "samsungImplementation"(libs.bugly.crashreport)
-    "meituImplementation"(libs.bugly.crashreport)
-    "devImplementation"(libs.bugly.crashreport)
 
     // Billing for google flavor
     "googleImplementation"(libs.google.billing)
