@@ -1699,4 +1699,7 @@
     <string name="settings_ar_clear_log">Clear</string>
     <string name="settings_ar_no_log">No logs</string>
     <string name="settings_ar_cloud_load_failed">Failed to load cloud album</string>
+    <string name="print_fonts_loading">Loading server fonts…</string>
+    <string name="print_fonts_empty">No border fonts available on the server</string>
+    <string name="print_fonts_load_failed">Failed to load fonts; the server default will be used</string>
 </resources>
