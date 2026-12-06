@@ -244,24 +244,43 @@ object VideoCapabilitiesResolver {
         val aspectMatchedSizes = validSizes.filter {
             abs(getPortraitAspectRatio(it) - targetAspect) <= VIDEO_PREVIEW_ASPECT_TOLERANCE
         }
-        val candidates = aspectMatchedSizes.ifEmpty { validSizes }
-        val sizesWithinLimit = candidates.filter {
-            minOf(it.width, it.height) <= 1080 && maxOf(it.width, it.height) <= 1920
+        if (aspectMatchedSizes.isNotEmpty()) {
+            val sizesWithinLimit = aspectMatchedSizes.filter {
+                minOf(it.width, it.height) <= 1080 && maxOf(it.width, it.height) <= 1920
+            }
+            return if (sizesWithinLimit.isNotEmpty()) {
+                sizesWithinLimit.sortedWith(
+                    compareByDescending<Size> { minOf(it.width, it.height) }
+                        .thenBy { abs(getPortraitAspectRatio(it) - targetAspect) }
+                        .thenByDescending { it.width.toLong() * it.height.toLong() }
+                ).first()
+            } else {
+                aspectMatchedSizes.sortedWith(
+                    compareBy<Size> { minOf(it.width, it.height) }
+                        .thenBy { abs(getPortraitAspectRatio(it) - targetAspect) }
+                        .thenBy { it.width.toLong() * it.height.toLong() }
+                ).first()
+            }
         }
 
-        return if (sizesWithinLimit.isNotEmpty()) {
-            sizesWithinLimit.sortedWith(
-                compareByDescending<Size> { minOf(it.width, it.height) }
-                    .thenBy { abs(getPortraitAspectRatio(it) - targetAspect) }
-                    .thenByDescending { it.width.toLong() * it.height.toLong() }
-            ).first()
+        // 没有目标比例的独立流（3:2 等）时，预览要从基础比例裁切。
+        // 选最大的基础比例流（4:3）并允许 1920x1440，保证裁切后的 3:2 FOV
+        // 和拍照/录像的基础流一致，而不是误选 16:9 再裁掉左右两侧。
+        val baseAspect = validSizes.maxByOrNull { it.width.toLong() * it.height.toLong() }
+            ?.let { getPortraitAspectRatio(it) }
+        val baseCandidates = if (baseAspect != null) {
+            validSizes.filter {
+                abs(getPortraitAspectRatio(it) - baseAspect) <= VIDEO_PREVIEW_ASPECT_TOLERANCE
+            }
         } else {
-            candidates.sortedWith(
-                compareBy<Size> { minOf(it.width, it.height) }
-                    .thenBy { abs(getPortraitAspectRatio(it) - targetAspect) }
-                    .thenBy { it.width.toLong() * it.height.toLong() }
-            ).first()
+            emptyList()
         }
+        val relaxedCandidates = baseCandidates.filter {
+            minOf(it.width, it.height) <= 1440 && maxOf(it.width, it.height) <= 1920
+        }
+        return relaxedCandidates.maxByOrNull { it.width.toLong() * it.height.toLong() }
+            ?: baseCandidates.minByOrNull { minOf(it.width, it.height) }
+            ?: validSizes.minByOrNull { minOf(it.width, it.height) }
     }
 
     private fun resolveAvailableFps(

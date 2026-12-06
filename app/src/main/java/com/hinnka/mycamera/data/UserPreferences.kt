@@ -146,7 +146,16 @@ class UserPreferences internal constructor(
     var backgroundImage by string("background_image", "camera_bg")  // 背景图资源名或文件路径
     var captureButtonColor by int("capture_button_color", 0xFFFFFFFF.toInt())
     var colorSpace by enum("color_space", ColorSpace.SRGB)
-    var videoAspectRatio by enum("video_aspect_ratio", VideoAspectRatio.RATIO_16_9)
+    var videoAspectRatio by stored({
+        val raw = it[stringPreferencesKey("video_aspect_ratio")]
+        when (raw) {
+            null -> VideoAspectRatio.RATIO_16_9
+            "RATIO_2_3" -> VideoAspectRatio.RATIO_3_2
+            else -> runCatching { VideoAspectRatio.valueOf(raw) }.getOrNull() ?: VideoAspectRatio.RATIO_16_9
+        }
+    }) { p, v ->
+        p[stringPreferencesKey("video_aspect_ratio")] = v.name
+    }
     var videoLogLutMode by enum("video_log_lut_mode", VideoLogLutMode.MONITOR_ONLY)
     var videoBitrate by enum("video_bitrate", VideoBitratePreset.P1)
     var oppoSuperStabilizationEnabled by bool("oppo_super_stabilization_enabled", false)

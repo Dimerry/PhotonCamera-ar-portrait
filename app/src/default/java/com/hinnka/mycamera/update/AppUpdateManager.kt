@@ -27,7 +27,6 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class AppUpdateRelease(
@@ -38,7 +37,8 @@ data class AppUpdateRelease(
 
 object AppUpdateManager {
     private const val TAG = "AppUpdateManager"
-    private const val VERSION_CHECK_URL = "https://camera-api.hinnka.me/api/version/check"
+    private const val LATEST_RELEASE_URL =
+        "https://api.github.com/repos/Dimerry/PhotonCamera-ar-portrait/releases/latest"
     private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
     private const val APK_MAGIC_0 = 'P'.code.toByte()
     private const val APK_MAGIC_1 = 'K'.code.toByte()
@@ -61,10 +61,9 @@ object AppUpdateManager {
         flavor: String = BuildConfig.FLAVOR
     ): AppUpdateRelease? =
         withContext(Dispatchers.IO) {
-            val encodedVersion = URLEncoder.encode(currentVersion, "UTF-8")
-            val encodedFlavor = URLEncoder.encode(flavor, "UTF-8")
             val request = Request.Builder()
-                .url("$VERSION_CHECK_URL?current_version=$encodedVersion&flavor=$encodedFlavor")
+                .url(LATEST_RELEASE_URL)
+                .header("Accept", "application/vnd.github+json")
                 .get()
                 .build()
 
@@ -78,33 +77,75 @@ object AppUpdateManager {
                     val body = response.body?.string().orEmpty()
                     PLog.d(TAG, "version: $body")
                     val root = JSONObject(body)
-                    if (!root.optBoolean("has_update", false)) {
-                        PLog.d(TAG, "No update available: current=$currentVersion, flavor=$flavor")
+                    val latestVersion = root.optString("tag_name").trim().normalizedVersionName()
+                    if (latestVersion.isBlank()) {
+                        PLog.w(TAG, "Latest release tag is missing")
                         return@withContext null
                     }
 
-                    val asset = root.optJSONObject("asset")
-                    val assetName = asset?.optString("name").orEmpty()
-                    val downloadUrl = asset?.optString("download_url").orEmpty()
-                    val isApkAsset = assetName.endsWith(".apk", ignoreCase = true) ||
-                        downloadUrl.substringBefore("?").endsWith(".apk", ignoreCase = true)
-                    if (downloadUrl.isBlank() || !isApkAsset) {
-                        PLog.w(TAG, "Update found but APK asset is missing: flavor=$flavor")
+                    val current = currentVersion.normalizedVersionName()
+                    if (!isNewerVersion(latestVersion, current)) {
+                        PLog.d(TAG, "No update available: current=$currentVersion, latest=$latestVersion, flavor=$flavor")
                         return@withContext null
                     }
-                    val versionName = root.optString("latest_version")
+
+                    val assets = root.optJSONArray("assets") ?: return@withContext null
+                    val apkAsset = (0 until assets.length())
+                        .asSequence()
+                        .mapNotNull { assets.optJSONObject(it) }
+                        .firstOrNull { asset ->
+                            val name = asset.optString("name", "")
+                            val url = asset.optString("browser_download_url", "")
+                            name.endsWith(".apk", ignoreCase = true) ||
+                                url.substringBefore("?").endsWith(".apk", ignoreCase = true)
+                        }
+                    if (apkAsset == null) {
+                        PLog.w(TAG, "Update found but APK asset is missing: latest=$latestVersion")
+                        return@withContext null
+                    }
+
+                    val downloadUrl = apkAsset.optString("browser_download_url").orEmpty()
+                    val assetName = apkAsset.optString("name").orEmpty()
+                    if (downloadUrl.isBlank()) {
+                        PLog.w(TAG, "Update found but APK download URL is missing: latest=$latestVersion")
+                        return@withContext null
+                    }
 
                     AppUpdateRelease(
-                        versionName = versionName,
+                        versionName = latestVersion,
                         downloadUrl = downloadUrl,
                         fileName = assetName.takeIf { it.endsWith(".apk", ignoreCase = true) }
-                            ?: "PhotonCamera-${versionName ?: currentVersion}-update.apk"
+                            ?: "PhotonCamera-${latestVersion}-update.apk"
                     )
                 }
             }.onFailure { error ->
                 PLog.e(TAG, "Version check error", error)
             }.getOrNull()
         }
+
+    private fun isNewerVersion(latest: String, current: String): Boolean {
+        val latestParts = latest.normalizedVersionName().split('-', limit = 2)
+        val currentParts = current.normalizedVersionName().split('-', limit = 2)
+        val latestNums = latestParts[0].split('.').map { it.toIntOrNull() ?: 0 }
+        val currentNums = currentParts[0].split('.').map { it.toIntOrNull() ?: 0 }
+        val maxLen = maxOf(latestNums.size, currentNums.size)
+        for (i in 0 until maxLen) {
+            val l = latestNums.getOrElse(i) { 0 }
+            val c = currentNums.getOrElse(i) { 0 }
+            if (l != c) return l > c
+        }
+        val latestSuffix = latestParts.getOrNull(1)
+        val currentSuffix = currentParts.getOrNull(1)
+        if (latestSuffix == null && currentSuffix != null) return true
+        if (latestSuffix != null && currentSuffix == null) return false
+        if (latestSuffix != null && currentSuffix != null) {
+            val latestExp = latestSuffix.removePrefix("exp").toIntOrNull()
+            val currentExp = currentSuffix.removePrefix("exp").toIntOrNull()
+            if (latestExp != null && currentExp != null) return latestExp > currentExp
+            return latestSuffix > currentSuffix
+        }
+        return false
+    }
 
     suspend fun downloadApk(context: Context, release: AppUpdateRelease): File =
         getOrStartDownload(context.applicationContext, release).await()

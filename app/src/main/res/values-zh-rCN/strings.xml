@@ -52,7 +52,7 @@
     <string name="video_option_off">关</string>
     <string name="video_aspect_16_9">16:9</string>
     <string name="video_aspect_21_9">21:9</string>
-    <string name="video_aspect_2_3">2:3</string>
+    <string name="video_aspect_3_2">3:2</string>
     <string name="video_aspect_1_1">1:1</string>
     <string name="video_aspect_open_gate">片门全开</string>
     <string name="video_resolution_max">最大</string>
@@ -859,11 +859,6 @@
     <string name="current_camera">当前摄像头</string>
 
     <!-- 关于与捐赠 -->
-    <string name="settings_community_group">交流群</string>
-    <string name="settings_community_group_telegram_description">Telegram 群：https://t.me/photoncameraapp</string>
-    <string name="settings_community_group_qq_description">QQ 群：569605452</string>
-    <string name="settings_donation">捐赠</string>
-    <string name="settings_donation_description">支持 Photon Camera 的持续开发</string>
     <string name="settings_check_update">检查更新</string>
     <string name="settings_check_update_description">当前版本：%1$s</string>
     <string name="settings_check_update_running">正在检查并下载更新...</string>
@@ -1143,6 +1138,13 @@
     <string name="reference_photo_set_success">已设为编辑参考图。下次进入编辑界面时将显示该悬浮图片！</string>
     <string name="zoom_in">放大</string>
     <string name="zoom_out">缩小</string>
+    <string name="video_zoom_rocker">视频电子变焦</string>
+    <string name="video_zoom_rocker_state_idle">待命</string>
+    <string name="video_zoom_rocker_state_wide">向左变焦（缩小）</string>
+    <string name="video_zoom_rocker_state_tele">向右变焦（放大）</string>
+    <string name="video_zoom_speed_slow">S</string>
+    <string name="video_zoom_speed_medium">M</string>
+    <string name="video_zoom_speed_fast">F</string>
     <string name="close">关闭</string>
 
     <!-- LUT Synthesis -->

@@ -206,6 +206,7 @@ fun LutSelector(
     headerContent: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
     presentation: LutSelectorPresentation = LutSelectorPresentation.Horizontal,
+    openBottomEdge: Boolean = true,
     presetThumbnailInput: com.hinnka.mycamera.lut.PresetThumbnailInput? = null,
     onEditPreset: ((String) -> Unit)? = null,
     presetLookActive: Boolean = false,
@@ -533,7 +534,7 @@ fun LutSelector(
         Modifier.liquidGlassBackground(
             backdrop = cameraBackdrop,
             cornerRadius = CameraLookPanelCornerRadius,
-            openBottomEdge = true,
+            openBottomEdge = openBottomEdge,
             style = CameraPanelGlassStyle,
             sampleBottomLeftInRoot = cameraBackdropBottomLeft
         )

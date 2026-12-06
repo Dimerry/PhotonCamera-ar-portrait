@@ -47,19 +47,23 @@ object CameraUtils {
             // Mandatory stream combinations only guarantee PREVIEW-bounded sizes:
             // long side <= 1920 and short side <= 1080 (CameraDevice#createCaptureSession).
             // Photo mode shares one YUV_420_888 ImageReader between viewfinder and EIS.
-            val previewSizes = map.getOutputSizes(ImageFormat.YUV_420_888)
-                ?.filter { isWithinPreviewBound(it) }
-                .orEmpty()
+            val allPreviewSizes = map.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
+            val previewSizes = allPreviewSizes
+                .filter { isWithinPreviewBound(it) }
+            // 3:2 这类比例没有独立的输出流时，预览会从 4:3 基础比例裁切。
+            // 允许放宽到 1920x1440，避免 3:2 只剩 1440x960 而明显比 4:3/16:9 糊。
+            val relaxedPreviewSizes = allPreviewSizes
+                .filter { isWithinRelaxedPreviewBound(it) }
 
             largestWithRatio(previewSizes, sensorRatio)?.let { return it }
 
-            // 没有该比例的 PREVIEW 尺寸时（如 XPAN 65:24），用拍照会选择的基础比例的预览尺寸，
+            // 没有该比例的 PREVIEW 尺寸时（如 3:2、XPAN 65:24），用拍照会选择的基础比例的预览尺寸，
             // 再由 UI 裁切到目标比例。必须与 getBestCaptureSize 的基础比例一致（选择最宽的尺寸），
             // 否则预览和拍摄从不同基础比例裁切到目标比例时，FOV 会不一致。
-            val captureSizes = map.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty() +
-                    getHighResolutionOutputSizes(map, ImageFormat.YUV_420_888)
+            val captureSizes = allPreviewSizes + getHighResolutionOutputSizes(map, ImageFormat.YUV_420_888)
             captureSizes.maxByOrNull { it.width.toLong() * it.height }?.let { bestCaptureSize ->
                 val captureRatio = bestCaptureSize.width.toFloat() / bestCaptureSize.height
+                largestWithRatio(relaxedPreviewSizes, captureRatio)?.let { return it }
                 largestWithRatio(previewSizes, captureRatio)?.let { return it }
             }
 
@@ -72,10 +76,20 @@ object CameraUtils {
 
     private const val PREVIEW_BOUND_LONG = 1920
     private const val PREVIEW_BOUND_SHORT = 1080
+    private const val PREVIEW_BOUND_RELAXED_SHORT = 1440
 
     private fun isWithinPreviewBound(size: Size): Boolean {
         return maxOf(size.width, size.height) <= PREVIEW_BOUND_LONG &&
                 minOf(size.width, size.height) <= PREVIEW_BOUND_SHORT
+    }
+
+    /**
+     * 没有目标比例的独立流时（3:2 等），允许用 1920x1440 的 4:3 预览再裁切。
+     * 只放宽短边到 1440，长边仍限制在 1920。
+     */
+    private fun isWithinRelaxedPreviewBound(size: Size): Boolean {
+        return maxOf(size.width, size.height) <= PREVIEW_BOUND_LONG &&
+                minOf(size.width, size.height) <= PREVIEW_BOUND_RELAXED_SHORT
     }
 
     private fun largestWithRatio(sizes: List<Size>, ratio: Float): Size? {

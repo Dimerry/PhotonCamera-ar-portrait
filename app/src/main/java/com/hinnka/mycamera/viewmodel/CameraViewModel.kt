@@ -10,6 +10,7 @@ import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CaptureResult
 import android.net.Uri
@@ -702,6 +703,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var scanRestorePreviewStabilization = false
     private var scanRestoreRaw = false
     private var scanRestoreUltraHighResolution = false
+    private var scanRestoreFlashMode: Int? = null
 
     fun toggleScanMode() {
         setScanMode(!_scanMode.value)
@@ -730,6 +732,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (scanRestoreRaw || scanRestoreUltraHighResolution) {
                 setShootingMode(CaptureMode.PHOTO, useRaw = false, ultraHighResolution = false)
             }
+            // 扫描只提供补光常亮/关闭两档，进入时默认关闭，退出时恢复原来的拍照闪光模式。
+            scanRestoreFlashMode = current.flashMode
+            if (current.flashMode != CameraMetadata.FLASH_MODE_OFF) {
+                cameraController.setFlashMode(CameraMetadata.FLASH_MODE_OFF)
+            }
             _scanMode.value = true
             val controller = ScanModeController(
                 getApplication(),
@@ -743,6 +750,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _scanMode.value = false
             scanModeController?.release()
             scanModeController = null
+            scanRestoreFlashMode?.let { restoreMode ->
+                if (state.value.flashMode != restoreMode) {
+                    cameraController.setFlashMode(restoreMode)
+                }
+            }
+            scanRestoreFlashMode = null
             if (scanRestorePreviewStabilization) {
                 setPhotoPreviewStabilizationEnabled(true)
             }
@@ -3901,6 +3914,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    /** 扫描模式的闪光灯只有补光常亮和关闭两种状态。 */
+    fun toggleScanTorch() {
+        cameraController.setFlashMode(
+            if (state.value.flashMode == CameraMetadata.FLASH_MODE_TORCH) {
+                CameraMetadata.FLASH_MODE_OFF
+            } else {
+                CameraMetadata.FLASH_MODE_TORCH
+            }
+        )
+    }
+
     /**
      * 设置曝光自动模式
      */
@@ -4866,7 +4890,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val intrinsic = currentCamera.displayIntrinsicZoomRatio.takeIf { it > 0f }
             ?: currentCamera.intrinsicZoomRatio.takeIf { it > 0f }
             ?: 1f
-        val minZoom = currentCamera.minZoom * intrinsic
+        val minZoom = maxOf(currentCamera.minZoom, 1f) * intrinsic
         val physicalMaxZoom = currentCamera.maxZoom * intrinsic
         val nextStart = currentState.availableCameras
             .filter { it.lensType == LensType.BACK_ULTRA_WIDE || it.lensType == LensType.BACK_MAIN || it.lensType == LensType.BACK_TELEPHOTO }
