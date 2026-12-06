@@ -339,6 +339,7 @@ fun SettingsScreen(
     onFrameManagementClick: () -> Unit,
     onPhantomPipCropClick: () -> Unit,
     onPresetManagementClick: () -> Unit,
+    onArAccountClick: () -> Unit = {},
     onArCloudAlbumClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -1119,6 +1120,7 @@ fun SettingsScreen(
                             context.findActivity()?.let { viewModel.purchase(it) }
                         },
                         onPageSelected = { selectedPage = it },
+                        onArAccountClick = onArAccountClick,
                         onArCloudAlbumClick = onArCloudAlbumClick
                     )
                 }
@@ -3270,6 +3272,7 @@ private fun arBorderMode(prefs: SharedPreferences): Int {
 
 @Composable
 private fun ArAlbumSettingsSection(
+    onArAccountClick: () -> Unit,
     onArCloudAlbumClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -3280,24 +3283,27 @@ private fun ArAlbumSettingsSection(
     }
 
     var revision by remember { mutableIntStateOf(0) }
-    var showLogin by remember { mutableStateOf(false) }
     var showLog by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
 
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        revision++
+    }
+
     val loggedIn = remember(revision) { backend.loggedIn() }
-    val signedInUser = remember(revision) { backend.user() ?: "" }
+    val signedInUser = remember(revision) { backend.displayName() }
     val borderMode = remember(revision) { arBorderMode(prefs) }
 
     val cloudAlbumAction: () -> Unit = {
         if (!backend.loggedIn()) {
-            showLogin = true
+            onArAccountClick()
         } else {
             onArCloudAlbumClick()
         }
     }
     val familyAction: () -> Unit = {
         if (!backend.loggedIn()) {
-            showLogin = true
+            onArAccountClick()
         } else {
             context.startActivity(Intent(context, FamilyActivity::class.java))
         }
@@ -3311,7 +3317,7 @@ private fun ArAlbumSettingsSection(
             } else {
                 stringResource(R.string.settings_ar_account_signed_out)
             },
-            onClick = { showLogin = true }
+            onClick = onArAccountClick
         )
 
         SettingsCategoryDivider()
@@ -3343,7 +3349,7 @@ private fun ArAlbumSettingsSection(
             showProgress = syncing,
             onClick = {
                 if (!backend.loggedIn()) {
-                    showLogin = true
+                    onArAccountClick()
                 } else if (!syncing) {
                     syncing = true
                     scope.launch {
@@ -3394,108 +3400,6 @@ private fun ArAlbumSettingsSection(
             title = stringResource(R.string.settings_ar_error_log),
             description = stringResource(R.string.settings_ar_error_log_description),
             onClick = { showLog = true }
-        )
-    }
-
-    if (showLogin) {
-        var host by remember { mutableStateOf(backend.base() ?: "") }
-        var loginUser by remember { mutableStateOf(backend.user() ?: "") }
-        var password by remember { mutableStateOf("") }
-        var loggingIn by remember { mutableStateOf(false) }
-
-        AlertDialog(
-            onDismissRequest = { if (!loggingIn) showLogin = false },
-            title = { Text(stringResource(R.string.settings_ar_login_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    androidx.compose.material3.OutlinedTextField(
-                        value = host,
-                        onValueChange = { host = it },
-                        label = { Text(stringResource(R.string.settings_ar_login_host)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    androidx.compose.material3.OutlinedTextField(
-                        value = loginUser,
-                        onValueChange = { loginUser = it },
-                        label = { Text(stringResource(R.string.settings_ar_login_user)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    androidx.compose.material3.OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text(stringResource(R.string.settings_ar_login_password)) },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !loggingIn,
-                    onClick = {
-                        if (host.isBlank() || loginUser.isBlank() || password.isBlank()) {
-                            Toast.makeText(
-                                context,
-                                R.string.settings_ar_login_missing,
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        } else {
-                            loggingIn = true
-                            scope.launch {
-                                val error = withContext(Dispatchers.IO) {
-                                    backend.login(
-                                        host.trim(),
-                                        loginUser.trim(),
-                                        password
-                                    )
-                                }
-                                loggingIn = false
-                                if (error != null) {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(
-                                            R.string.settings_ar_login_failed,
-                                            error
-                                        ),
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                } else {
-                                    showLogin = false
-                                    revision++
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(
-                                            R.string.settings_ar_login_success,
-                                            backend.user() ?: ""
-                                        ),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
-                            }
-                        }
-                    }
-                ) {
-                    Text(
-                        if (loggingIn) {
-                            stringResource(R.string.settings_ar_login_running)
-                        } else {
-                            stringResource(R.string.settings_ar_login_title)
-                        }
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(enabled = !loggingIn, onClick = { showLogin = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-            containerColor = Color(0xFF2D2D2D),
-            titleContentColor = Color.White,
-            textContentColor = Color.White
         )
     }
 
@@ -3555,6 +3459,7 @@ private fun SettingsCategoryOverview(
     showPremium: Boolean,
     onPremiumClick: () -> Unit,
     onPageSelected: (SettingsPage) -> Unit,
+    onArAccountClick: () -> Unit,
     onArCloudAlbumClick: () -> Unit
 ) {
     if (showPremium) {
@@ -3563,7 +3468,10 @@ private fun SettingsCategoryOverview(
     }
 
     // AR 相册置顶：服务器、账号、云端相册、家庭、同步、追踪与错误日志全部平铺在这里
-    ArAlbumSettingsSection(onArCloudAlbumClick = onArCloudAlbumClick)
+    ArAlbumSettingsSection(
+        onArAccountClick = onArAccountClick,
+        onArCloudAlbumClick = onArCloudAlbumClick
+    )
 
     Spacer(modifier = Modifier.height(24.dp))
 

@@ -205,6 +205,12 @@ public class Backend {
         return sp.getString(K_USER, "");
     }
 
+    /** 用户设置的显示名；为空时回退到登录用户名 */
+    public String displayName() {
+        String name = sp.getString(K_NAME, "");
+        return name == null || name.trim().isEmpty() ? user() : name.trim();
+    }
+
     /** 本地缓存的后端用户信息（登录时写入，me() 会刷新） */
     public static class Me {
         public String id = "";
@@ -236,6 +242,7 @@ public class Backend {
             sp.edit().putString(K_UID, me.id)
                     .putString(K_ROLE, me.role)
                     .putString(K_NAME, me.displayName)
+                    .putString(K_USER, me.username.isEmpty() ? user() : me.username)
                     .apply();
             return me;
         } finally {
@@ -320,6 +327,80 @@ public class Backend {
         } catch (Throwable t) {
             Log.w(TAG, "login failed", t);
             return "连接失败：" + t.getClass().getSimpleName() + (t.getMessage() == null ? "" : " " + t.getMessage());
+        }
+    }
+
+    // ---------------- 账号维护 ----------------
+
+    /**
+     * 修改自己的登录名与显示名（PATCH /api/v1/users/{id}）。
+     * 成功返回 null，失败返回给用户看的原因。
+     */
+    public String updateProfile(String rawUsername, String rawDisplayName) {
+        String username = rawUsername == null ? "" : rawUsername.trim();
+        if (username.isEmpty()) return "请填写用户名";
+        String displayName = rawDisplayName == null ? "" : rawDisplayName.trim();
+        if (displayName.isEmpty()) displayName = username;
+        if (!loggedIn()) return "请先登录";
+        try {
+            String id = userId();
+            if (id.isEmpty()) {
+                Me me = me();
+                id = me.id;
+            }
+            if (id.isEmpty()) return "登录已失效，请重新登录";
+            JSONObject body = new JSONObject();
+            body.put("username", username);
+            body.put("displayName", displayName);
+            String err = write("PATCH", "/api/v1/users/" + encode(id), body);
+            if (err != null) return err;
+            sp.edit()
+                    .putString(K_USER, username)
+                    .putString(K_NAME, displayName)
+                    .apply();
+            return null;
+        } catch (Throwable t) {
+            Log.w(TAG, "updateProfile failed", t);
+            return "连接失败：" + t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : " " + t.getMessage());
+        }
+    }
+
+    /**
+     * 修改自己的密码（POST /api/v1/auth/password），需要原密码。
+     * 成功后服务端会清理其他会话。成功返回 null，失败返回给用户看的原因。
+     */
+    public String changePassword(String oldPassword, String newPassword) {
+        if (oldPassword == null || oldPassword.isEmpty()) return "请填写原密码";
+        if (newPassword == null || newPassword.length() < 8) return "新密码至少 8 位";
+        try {
+            JSONObject body = new JSONObject();
+            body.put("old_password", oldPassword);
+            body.put("new_password", newPassword);
+            return write("POST", "/api/v1/auth/password", body);
+        } catch (Throwable t) {
+            Log.w(TAG, "changePassword failed", t);
+            return "连接失败：" + t.getClass().getSimpleName()
+                    + (t.getMessage() == null ? "" : " " + t.getMessage());
+        }
+    }
+
+    /**
+     * 退出登录：请求服务端注销当前会话，无论网络是否成功都清掉本地会话。
+     * 服务器地址保留，方便再次登录。
+     */
+    public void logout() {
+        try {
+            if (loggedIn()) write("POST", "/api/v1/auth/logout", null);
+        } finally {
+            sp.edit()
+                    .remove(K_SID)
+                    .remove(K_CSRF)
+                    .remove(K_USER)
+                    .remove(K_ROLE)
+                    .remove(K_UID)
+                    .remove(K_NAME)
+                    .apply();
         }
     }
 

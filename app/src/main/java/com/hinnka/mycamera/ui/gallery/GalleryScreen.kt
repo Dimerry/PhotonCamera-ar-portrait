@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material3.*
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -50,6 +51,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -105,6 +107,7 @@ fun GalleryScreen(
     onBack: () -> Unit,
     onPhotoClick: (GalleryTab, Int) -> Unit,
     onNavigateToEdit: (String?) -> Unit = {},
+    onArAccountClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val photos by viewModel.currentPhotos.collectAsState()
@@ -263,6 +266,7 @@ fun GalleryScreen(
         com.dimerry.artrack.TargetSync.albumDir(context).also { it.mkdirs() }
     }
     var cloudItems by remember { mutableStateOf<List<com.dimerry.artrack.Backend.RemoteItem>>(emptyList()) }
+    var cloudLoggedIn by remember { mutableStateOf(cloudBackend.loggedIn()) }
     var cloudLoading by remember { mutableStateOf(false) }
     var cloudRefreshing by remember { mutableStateOf(false) }
     var cloudSyncing by remember { mutableStateOf(false) }
@@ -274,7 +278,8 @@ fun GalleryScreen(
     val isCloudSelectionMode = selectedTab == GalleryTab.AR && cloudSelected.isNotEmpty()
 
     fun refreshCloud(showLoading: Boolean = true) {
-        if (!cloudBackend.loggedIn()) {
+        cloudLoggedIn = cloudBackend.loggedIn()
+        if (!cloudLoggedIn) {
             cloudLoading = false
             cloudRefreshing = false
             cloudError = context.getString(R.string.settings_ar_must_login)
@@ -299,6 +304,14 @@ fun GalleryScreen(
                 cloudItems = result.sortedByDescending { it.createdAt ?: "" }
                 cloudSelected = cloudSelected.filter { id -> cloudItems.any { it.id == id } }.toSet()
             }
+        }
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        val signedIn = cloudBackend.loggedIn()
+        if (signedIn != cloudLoggedIn) {
+            cloudLoggedIn = signedIn
+            if (selectedTab == GalleryTab.AR) refreshCloud(false)
         }
     }
 
@@ -459,6 +472,7 @@ fun GalleryScreen(
 
     LaunchedEffect(selectedTab) {
         if (selectedTab == GalleryTab.AR) {
+            cloudLoggedIn = cloudBackend.loggedIn()
             refreshCloud(cloudItems.isEmpty())
         } else {
             cloudSelected = emptySet()
@@ -613,18 +627,28 @@ fun GalleryScreen(
                                                 }
                                             )
                                         }
-                                        IconButton(
-                                            enabled = !cloudRefreshing,
-                                            onClick = { refreshCloud() }
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Refresh,
-                                                contentDescription = stringResource(R.string.refresh),
-                                                tint = Color.White
-                                            )
+                                        if (cloudLoggedIn) {
+                                            IconButton(
+                                                enabled = !cloudRefreshing,
+                                                onClick = { refreshCloud() }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Refresh,
+                                                    contentDescription = stringResource(R.string.refresh),
+                                                    tint = Color.White
+                                                )
+                                            }
+                                        } else {
+                                            IconButton(onClick = onArAccountClick) {
+                                                Icon(
+                                                    imageVector = Icons.Default.AccountCircle,
+                                                    contentDescription = stringResource(R.string.settings_ar_login_title),
+                                                    tint = Color.White
+                                                )
+                                            }
                                         }
                                         IconButton(
-                                            enabled = cloudBackend.loggedIn(),
+                                            enabled = cloudLoggedIn,
                                             onClick = {
                                                 cloudUploadLauncher.launch(
                                                     PickVisualMediaRequest(
