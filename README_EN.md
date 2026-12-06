@@ -2,21 +2,23 @@
 
 [English](./README_EN.md) | [简体中文](./README_CN.md) | [日本語](./README_JA.md)
 
-Photon Camera AR is an Android fork of Photon Camera. It keeps the original
+Photon Camera AR is an unofficial fork of [Photon Camera](https://github.com/bjzhou/PhotonCamera),
+maintained by the ar-portrait project maintainer. It keeps the original
 still-photography, LUT and computational-photography pipeline, and adds a
-self-hostable AR album: print a photo as a target card, aim the camera at the
-paper, and the matching video is overlaid on the print.
+self-hostable AR cloud album: upload a motion photo or a video + photo,
+optionally print the photo through a printer managed by ar-portrait, then aim
+the camera at the printed photo to recognize it and play the matching video on
+the paper.
 
-> Cloud features require an ar-portrait server. The app does not connect to any
-> server by default.
+> Cloud features require you or a family member to deploy an ar-portrait server.
+> The app has no default server.
 
 ## ✨ AR Album
 
 ### Target scanning and video overlay
 
 - **Built into the camera**: the scan button in the camera top bar enters scan
-  mode and reuses the current camera and preview YUV pipeline. No second camera
-  session, and no separate scan activity.
+  mode and reuses the current camera and preview YUV pipeline.
 - **TraceAR engine**: detection, tracking and 6DoF pose come from the vendored
   TraceAR Rust core (0.2.1, MIT) through JNI. Analysis frames only update the
   pose; the render loop projects it once per vsync, and the tracking box and
@@ -25,31 +27,33 @@ paper, and the matching video is overlaid on the print.
   short misses and a 2.5 s hidden-but-decoding window for the video reduce
   flicker and restart jumps.
 - **Three tracking-box modes**: off / on / box only, under
-  Settings → AR Album → Tracking Box.
+  Settings → AR Album → Tracking Box. Useful for debugging tracking.
 - **Works offline**: the target library, compiled marker cache and overlay
   videos are stored on the device. Sync the target library first when targets
   are added or updated.
-- **Lean pipeline**: the old OpenCV / ORB / optical-flow / QuadSmoother / gyro
-  prediction chain is gone; filtering and projection live in the TraceAR core
+- **Lean pipeline**: filtering and projection live entirely in the TraceAR core
   and `TracearPose`.
 
 ### Cloud album
 
-- **Self-hosted server**: sign in to an ar-portrait server (API v1) to browse,
-  upload, download, rename and delete items, and restore from the trash.
-- **Video works**: upload or replace an AR video, see transcode status
-  (processing / ready / failed), and play it.
-- **Printing**: single-photo, sheet and ID-photo print previews, with print
-  requests submitted to the server's print queue.
-- **Family**: create a family group and share photos.
+- **AR cloud album**: sign in to a self-hosted ar-portrait server to upload,
+  browse, download, request printing, rename, and delete items, and restore
+  from the trash.
+- **Upload and view works**: upload motion photos or photo + video, check
+  transcode status, play, request printing, and share (sharing includes AR scan
+  for a single photo).
+- **Printing**: single-photo, sheet, and ID-photo print previews with parameter
+  adjustment; submit print requests to the server print queue for review and
+  printing in the server web UI.
+- **Family**: create a family group and choose photos to share.
 - **Target library sync**: download cloud photos and AR videos for offline
   scanning.
-- **Security boundary**: the server URL and account are user-provided. The
-  relaxed certificate check for self-signed LAN HTTPS applies only to the AR
-  client's own requests; other HTTPS traffic in the process keeps normal
-  verification.
+- **Security boundary**: the server URL and account are distributed by the
+  ar-portrait server administrator. The relaxed certificate check for
+  self-signed LAN HTTPS applies only to the AR client's own requests; other
+  HTTPS traffic in the process keeps normal verification.
 
-## 🌟 Camera features
+## 🌟 Camera features (inherited from original Photon Camera)
 
 ### 1. Advanced LUT support
 
@@ -107,6 +111,21 @@ dimensions:
 - **Smart stylization**: uses **Google Nano Banana 2** to analyze reference
   photos, restore original colors, extract color profiles and generate custom
   LUTs.
+
+## 🌟 Camera UI changes
+
+- **Lens switching and zoom ring**: simulates real camera lens switching and
+  zooming. Above the viewfinder, it shows auto-detected lens buttons and a
+  persistent zoom ring, with the current focal-length readout. Supports
+  continuous zoom, and electronic zoom in video mode.
+- **AR scan entry**: a scan button (search icon) is added to the camera top bar
+  to enter/exit scan mode. While scanning, the button is highlighted and the
+  timer and Live Photo buttons are hidden.
+- **Scan mode UI**: reuses the shooting viewfinder and bottom layout. A status
+  pill below the viewfinder shows recognition status and weak-signal feedback;
+  after recognition, a perspective-transformed video is overlaid (the tracking
+  box can be enabled in settings). Scan mode can be exited with the top-bar
+  button, the bottom "Exit Scan" button, or the system back gesture.
 
 ## 🛠️ Technology stack
 
@@ -175,8 +194,8 @@ real printed photo.
 
 ## 🔐 Data and privacy
 
-- No public cloud service is bundled; server URL, account and CSRF session stay
-  on the device.
+- No public cloud service is bundled; you need to deploy your own server. The
+  server URL, account, and CSRF session stay on the device only.
 - Target photos, overlay videos, cloud-album caches, runtime logs and AR sign-in
   state are excluded from Android cloud backup and device transfer.
 - Scan frames are processed in local memory only; camera previews are not
@@ -199,5 +218,7 @@ real printed photo.
 
 ## 🤝 Feedback
 
-Issues and pull requests are welcome:
-<https://github.com/Dimerry/PhotonCamera-ar-portrait>
+- **This project / AR album**: issues and pull requests are welcome in this repository:
+  <https://github.com/Dimerry/PhotonCamera-ar-portrait>
+- **Upstream camera issues**: reproduce with the original Photon Camera
+  (<https://github.com/bjzhou/PhotonCamera>) first, then submit an issue or PR to the upstream repository.
