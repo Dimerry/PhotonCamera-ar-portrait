@@ -126,6 +126,24 @@ dimensions:
   after recognition, a perspective-transformed video is overlaid (the tracking
   box can be enabled in settings). Scan mode can be exited with the top-bar
   button, the bottom "Exit Scan" button, or the system back gesture.
+- **Video electronic zoom rocker**: in video mode a three-position capsule sits
+  below the three lens buttons. Hold left/right to zoom continuously at a fixed
+  rate and release to recenter. The S/M/F circular buttons below select slow,
+  medium and fast speeds. The focal readout keeps one decimal place (0.1 mm),
+  zoom stays inside the current lens, and the lens never switches while adjusting.
+- **Zoom ruler ticks**: standard focal lengths use long ticks with labels, lens
+  start/end focal lengths use short ticks, and the standard focal length wins
+  when the two overlap. Minor ticks are evenly spaced in log space and the
+  readout keeps one decimal place.
+- **Scan torch**: the scan-mode flash is reduced to torch on/off, off by default,
+  and the previous flash mode is restored on exit.
+- **Viewfinder and filter panel**: the LUT/filter panel now expands upward from
+  the shutter row, keeping the shutter, gallery and filter buttons fixed. The
+  histogram moved below the metering button at the top right, and the Live Photo
+  viewfinder hint was removed (the top-bar button color still indicates it).
+- **3:2 video and preview**: adds a 3:2 video aspect ratio. The 3:2 preview is
+  cropped from the 4:3 base stream at 1920x1440, improving photo and video 3:2
+  preview clarity.
 
 ## 🛠️ Technology stack
 
