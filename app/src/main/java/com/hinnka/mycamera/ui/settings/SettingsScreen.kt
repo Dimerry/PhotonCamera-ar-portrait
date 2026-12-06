@@ -89,10 +89,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.dimerry.artrack.Backend
 import com.dimerry.artrack.CloudAlbumActivity
-import com.dimerry.artrack.CrashLog
 import com.dimerry.artrack.TargetStore
 import com.dimerry.artrack.TargetSync
-import com.dimerry.artrack.Trace
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -337,6 +335,7 @@ fun SettingsScreen(
     onArAccountClick: () -> Unit = {},
     onArFamilyClick: () -> Unit = {},
     onArCloudAlbumClick: () -> Unit = {},
+    onArErrorLogClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val preferencesRepository = rememberUserPreferencesRepository()
@@ -1115,7 +1114,8 @@ fun SettingsScreen(
                         onPageSelected = { selectedPage = it },
                         onArAccountClick = onArAccountClick,
                         onArFamilyClick = onArFamilyClick,
-                        onArCloudAlbumClick = onArCloudAlbumClick
+                        onArCloudAlbumClick = onArCloudAlbumClick,
+                        onArErrorLogClick = onArErrorLogClick
                     )
                 }
 
@@ -3268,7 +3268,8 @@ private fun arBorderMode(prefs: SharedPreferences): Int {
 private fun ArAlbumSettingsSection(
     onArAccountClick: () -> Unit,
     onArFamilyClick: () -> Unit,
-    onArCloudAlbumClick: () -> Unit
+    onArCloudAlbumClick: () -> Unit,
+    onArErrorLogClick: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -3278,7 +3279,6 @@ private fun ArAlbumSettingsSection(
     }
 
     var revision by remember { mutableIntStateOf(0) }
-    var showLog by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -3394,57 +3394,7 @@ private fun ArAlbumSettingsSection(
         NavigationSettingItem(
             title = stringResource(R.string.settings_ar_error_log),
             description = stringResource(R.string.settings_ar_error_log_description),
-            onClick = { showLog = true }
-        )
-    }
-
-    if (showLog) {
-        val log = remember {
-            buildString {
-                append(CrashLog.read(context) ?: "")
-                append("\n")
-                append(Trace.read(context) ?: "")
-            }.trim()
-        }
-        AlertDialog(
-            onDismissRequest = { showLog = false },
-            title = { Text(stringResource(R.string.settings_ar_error_log)) },
-            text = {
-                if (log.isEmpty()) {
-                    Text(stringResource(R.string.settings_ar_no_log))
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .heightIn(max = 420.dp)
-                            .verticalScroll(rememberScrollState())
-                    ) {
-                        Text(
-                            text = log,
-                            color = Color.White,
-                            fontSize = 11.sp
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        CrashLog.clear(context)
-                        Trace.clear(context)
-                        showLog = false
-                    }
-                ) {
-                    Text(stringResource(R.string.settings_ar_clear_log))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showLog = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-            containerColor = Color(0xFF2D2D2D),
-            titleContentColor = Color.White,
-            textContentColor = Color.White
+            onClick = onArErrorLogClick
         )
     }
 }
@@ -3456,7 +3406,8 @@ private fun SettingsCategoryOverview(
     onPageSelected: (SettingsPage) -> Unit,
     onArAccountClick: () -> Unit,
     onArFamilyClick: () -> Unit,
-    onArCloudAlbumClick: () -> Unit
+    onArCloudAlbumClick: () -> Unit,
+    onArErrorLogClick: () -> Unit
 ) {
     if (showPremium) {
         PremiumCard(onClick = onPremiumClick)
@@ -3467,7 +3418,8 @@ private fun SettingsCategoryOverview(
     ArAlbumSettingsSection(
         onArAccountClick = onArAccountClick,
         onArFamilyClick = onArFamilyClick,
-        onArCloudAlbumClick = onArCloudAlbumClick
+        onArCloudAlbumClick = onArCloudAlbumClick,
+        onArErrorLogClick = onArErrorLogClick
     )
 
     Spacer(modifier = Modifier.height(24.dp))

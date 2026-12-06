@@ -88,6 +88,7 @@ import com.hinnka.mycamera.ui.gallery.GalleryScreen
 import com.hinnka.mycamera.ui.gallery.GalleryEditScreen
 import com.hinnka.mycamera.ui.settings.FilterManagementScreen
 import com.hinnka.mycamera.ui.settings.ArAccountScreen
+import com.hinnka.mycamera.ui.settings.ArErrorLogScreen
 import com.hinnka.mycamera.ui.settings.FamilyScreen
 import com.hinnka.mycamera.ui.settings.FrameEditorScreen
 import com.hinnka.mycamera.ui.settings.FrameManagementScreen
@@ -119,6 +120,7 @@ object Routes {
     const val PHOTO_EDIT = "photo_edit"
     const val SETTINGS = "settings"
     const val AR_ACCOUNT = "ar_account"
+    const val AR_ERROR_LOG = "ar_error_log"
     const val FAMILY = "family"
     const val FILTER_MANAGEMENT = "filter_management?locateLutId={locateLutId}&videoLut={videoLut}"
     const val FRAME_MANAGEMENT = "frame_management"
@@ -889,6 +891,9 @@ fun NavigationHost(
                     onArFamilyClick = {
                         navController.navigate(Routes.FAMILY)
                     },
+                    onArErrorLogClick = {
+                        navController.navigate(Routes.AR_ERROR_LOG)
+                    },
                     onArCloudAlbumClick = {
                         kotlinx.coroutines.MainScope().launch {
                             galleryViewModel.selectTab(com.hinnka.mycamera.viewmodel.GalleryTab.AR)
@@ -909,6 +914,15 @@ fun NavigationHost(
 
             composable(Routes.FAMILY) {
                 FamilyScreen(
+                    viewModel = cameraViewModel,
+                    onBack = {
+                        navController.popBackStack()
+                    }
+                )
+            }
+
+            composable(Routes.AR_ERROR_LOG) {
+                ArErrorLogScreen(
                     viewModel = cameraViewModel,
                     onBack = {
                         navController.popBackStack()
