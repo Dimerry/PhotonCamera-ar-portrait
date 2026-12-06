@@ -87,6 +87,7 @@ import com.hinnka.mycamera.ui.gallery.GalleryDetailScreen
 import com.hinnka.mycamera.ui.gallery.GalleryScreen
 import com.hinnka.mycamera.ui.gallery.GalleryEditScreen
 import com.hinnka.mycamera.ui.settings.FilterManagementScreen
+import com.hinnka.mycamera.ui.settings.ArAccountScreen
 import com.hinnka.mycamera.ui.settings.FrameEditorScreen
 import com.hinnka.mycamera.ui.settings.FrameManagementScreen
 import com.hinnka.mycamera.ui.settings.PhantomPipCropScreen
@@ -116,6 +117,7 @@ object Routes {
     const val BURST_DETAIL = "burst_detail/{photoId}"
     const val PHOTO_EDIT = "photo_edit"
     const val SETTINGS = "settings"
+    const val AR_ACCOUNT = "ar_account"
     const val FILTER_MANAGEMENT = "filter_management?locateLutId={locateLutId}&videoLut={videoLut}"
     const val FRAME_MANAGEMENT = "frame_management"
     const val FRAME_EDITOR = "frame_editor?frameId={frameId}&imageFrame={imageFrame}"
@@ -777,6 +779,9 @@ fun NavigationHost(
                             navController.navigate(Routes.photoDetail(galleryViewModel.selectedTab, 0, photoId))
                         }
                         navController.navigate(Routes.PHOTO_EDIT)
+                    },
+                    onArAccountClick = {
+                        navController.navigate(Routes.AR_ACCOUNT)
                     }
                 )
             }
@@ -876,11 +881,22 @@ fun NavigationHost(
                     onPresetManagementClick = {
                         navController.navigate(Routes.PRESET_MANAGEMENT)
                     },
+                    onArAccountClick = {
+                        navController.navigate(Routes.AR_ACCOUNT)
+                    },
                     onArCloudAlbumClick = {
                         kotlinx.coroutines.MainScope().launch {
                             galleryViewModel.selectTab(com.hinnka.mycamera.viewmodel.GalleryTab.AR)
                         }
                         navController.navigate(Routes.GALLERY)
+                    }
+                )
+            }
+
+            composable(Routes.AR_ACCOUNT) {
+                ArAccountScreen(
+                    onBack = {
+                        navController.popBackStack()
                     }
                 )
             }
