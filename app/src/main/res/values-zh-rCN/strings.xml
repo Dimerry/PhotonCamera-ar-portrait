@@ -1659,4 +1659,7 @@
     <string name="settings_ar_clear_log">清空</string>
     <string name="settings_ar_no_log">暂无日志</string>
     <string name="settings_ar_cloud_load_failed">云端相册加载失败</string>
+    <string name="print_fonts_loading">正在加载服务端字体…</string>
+    <string name="print_fonts_empty">服务端没有可用的边框字体</string>
+    <string name="print_fonts_load_failed">字体列表加载失败，将使用服务端默认字体</string>
 </resources>

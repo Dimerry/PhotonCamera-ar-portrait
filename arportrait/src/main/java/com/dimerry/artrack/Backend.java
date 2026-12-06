@@ -584,7 +584,77 @@ public class Backend {
     public static class PrintLayout {
         public int width;
         public int height;
+        public BorderInfo border;
         public final java.util.ArrayList<PrintSlot> slots = new java.util.ArrayList<>();
+    }
+
+    /** 服务端 layout 接口返回的、实际生效的自定义边框信息 */
+    public static class BorderInfo {
+        public float bottomMm;
+        public String text = "";
+        public String font = "";
+        public int sizePt;
+    }
+
+    /** 服务端当前真实可用的边框字体 */
+    public static class BorderFont {
+        public String id = "";
+        public String label = "";
+    }
+
+    /** 拉取服务端可用的边框字体；旧服务端或自定义镜像可能返回空列表 */
+    public List<BorderFont> borderFonts() throws IOException {
+        HttpURLConnection c = open(base(), "/api/v1/print-jobs/border-fonts", "GET", true);
+        try {
+            int code = c.getResponseCode();
+            String text = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+            if (code == 401) throw new IOException("登录已失效，请重新登录");
+            JSONObject json = safeJson(text);
+            if (code >= 400) throw new IOException(errOf(json, "获取边框字体失败 HTTP " + code));
+            List<BorderFont> out = new ArrayList<>();
+            JSONArray arr = jsonArrayPayload(text, "fonts");
+            if (arr != null) {
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String id = o.optString("id", "").trim();
+                    if (id.isEmpty()) continue;
+                    BorderFont f = new BorderFont();
+                    f.id = id;
+                    f.label = o.optString("label", id);
+                    out.add(f);
+                }
+            }
+            return out;
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    /**
+     * 下载服务端渲染的透明边框文字层，用于本地预览显示真实字体。
+     * 尺寸使用 layout 返回的 150dpi 画布，叠加时按同一比例缩放即可。
+     */
+    public File borderOverlayFile(String text, String font, int sizePt, int width, int height, int dpi) {
+        if (text == null || text.trim().isEmpty()) return null;
+        if (width <= 0 || height <= 0) return null;
+        File dir = new File(ctx.getCacheDir(), "border_overlay");
+        if (!dir.exists() && !dir.mkdirs()) return null;
+        String key = text + "|" + font + "|" + sizePt + "|" + width + "|" + height + "|" + dpi;
+        String name = java.util.UUID.nameUUIDFromBytes(key.getBytes(Charset.forName("UTF-8"))).toString();
+        File file = new File(dir, name + ".png");
+        if (file.exists() && file.length() > 128) return file;
+        String path = "/api/v1/print-jobs/border-overlay?text=" + encode(text)
+                + "&font=" + encode(font == null ? "" : font)
+                + "&size=" + sizePt
+                + "&width=" + width
+                + "&height=" + height
+                + "&dpi=" + dpi;
+        long n = download(path, file);
+        if (n > 0 && file.length() > 128) return file;
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
+        return null;
     }
 
     public static class PrintSlot {
@@ -623,6 +693,15 @@ public class Backend {
             PrintLayout out = new PrintLayout();
             out.width = json.optInt("width", 0);
             out.height = json.optInt("height", 0);
+            JSONObject border = json.optJSONObject("border");
+            if (border != null) {
+                BorderInfo info = new BorderInfo();
+                info.bottomMm = (float) border.optDouble("bottomMm", 0);
+                info.text = border.optString("text", "");
+                info.font = border.optString("font", "");
+                info.sizePt = border.optInt("sizePt", 0);
+                out.border = info;
+            }
             JSONArray arr = json.optJSONArray("slots");
             if (arr != null) {
                 for (int i = 0; i < arr.length(); i++) {

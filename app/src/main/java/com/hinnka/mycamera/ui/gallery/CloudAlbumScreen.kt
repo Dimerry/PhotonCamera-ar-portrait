@@ -829,7 +829,10 @@ internal fun CloudPrintPreviewDialog(
     var copies by remember(mode) { mutableIntStateOf(1) }
     var borderCustom by remember(mode) { mutableStateOf(false) }
     var borderText by remember(mode) { mutableStateOf("") }
-    var borderFont by remember(mode) { mutableStateOf("genyo") }
+    var borderFont by remember(mode) { mutableStateOf("") }
+    var borderFonts by remember(mode) { mutableStateOf<List<Backend.BorderFont>>(emptyList()) }
+    var borderFontsLoaded by remember(mode) { mutableStateOf(false) }
+    var borderFontsError by remember(mode) { mutableStateOf<String?>(null) }
     var borderSize by remember(mode) { mutableIntStateOf(12) }
     var layout by remember { mutableStateOf<Backend.PrintLayout?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -890,6 +893,28 @@ internal fun CloudPrintPreviewDialog(
         }
         printers = withContext(Dispatchers.IO) {
             runCatching { backend.printers() }.getOrDefault(emptyList())
+        }
+    }
+
+    // 只展示服务端真实提供的字体：旧版服务端没有该接口时不显示任何字体选项。
+    LaunchedEffect(mode) {
+        val result = withContext(Dispatchers.IO) {
+            runCatching { backend.borderFonts() }
+        }
+        borderFontsLoaded = true
+        result.onSuccess { fonts ->
+            borderFonts = fonts
+            if (fonts.isEmpty()) {
+                borderFont = ""
+                borderFontsError = context.getString(R.string.print_fonts_empty)
+            } else {
+                borderFontsError = null
+                if (fonts.none { it.id == borderFont }) borderFont = fonts.first().id
+            }
+        }.onFailure {
+            borderFonts = emptyList()
+            borderFont = ""
+            borderFontsError = context.getString(R.string.print_fonts_load_failed)
         }
     }
 
@@ -975,8 +1000,6 @@ internal fun CloudPrintPreviewDialog(
                                 fill = mode == "idphoto" || marginMm < 0,
                                 transforms = transforms,
                                 activeIndex = activeIndex,
-                                borderText = if (mode == "photo" && borderCustom) borderText else "",
-                                borderSizePt = borderSize,
                                 onSelect = { index ->
                                     if (index in items.indices) activeIndex = index
                                 },
@@ -1158,12 +1181,48 @@ internal fun CloudPrintPreviewDialog(
                         label = { Text("边框文字") }
                     )
                     Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        borderFontOptions.forEach { (value, label) ->
-                            OptionChip(label, selected = borderFont == value) { borderFont = value }
+                    when {
+                        !borderFontsLoaded -> {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    color = AccentColor,
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = stringResource(R.string.print_fonts_loading),
+                                    color = Color.White.copy(alpha = 0.55f),
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+
+                        borderFonts.isEmpty() -> {
+                            Text(
+                                text = borderFontsError
+                                    ?: stringResource(R.string.print_fonts_empty),
+                                color = Color(0xFFFFCC80),
+                                fontSize = 11.sp
+                            )
+                        }
+
+                        else -> {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                borderFonts.forEach { font ->
+                                    OptionChip(
+                                        label = font.label,
+                                        selected = borderFont == font.id
+                                    ) {
+                                        borderFont = font.id
+                                    }
+                                }
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
@@ -1369,18 +1428,6 @@ private fun qualityLabel(value: String): String = when (value) {
     else -> value
 }
 
-private val borderFontOptions = listOf(
-    "genyo" to "源云明体",
-    "genryu" to "源流明体",
-    "genwan" to "源云圆体",
-    "genseki" to "源石黑体",
-    "gensen" to "源流圆体",
-    "nowar" to "有爱圆体",
-    "source-han-serif" to "思源宋体",
-    "unifont" to "Unifont",
-    "eshanbei" to "峨山碑体"
-)
-
 @Composable
 private fun PrintLayoutPreview(
     layout: Backend.PrintLayout,
@@ -1390,8 +1437,6 @@ private fun PrintLayoutPreview(
     fill: Boolean,
     transforms: List<Backend.PhotoTransform>,
     activeIndex: Int,
-    borderText: String,
-    borderSizePt: Int,
     onSelect: (Int) -> Unit,
     onGesture: (zoom: Float, dx: Float, dy: Float) -> Unit
 ) {
@@ -1462,20 +1507,61 @@ private fun PrintLayoutPreview(
                 }
             }
         }
-        if (borderText.isNotBlank()) {
-            Text(
-                text = borderText,
-                color = Color.Black,
-                fontSize = (borderSizePt.coerceIn(6, 72) * 0.55f).sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp)
+        layout.border?.let { border ->
+            if (border.text.isNotBlank() && layout.width > 0 && layout.height > 0) {
+                BorderOverlayLayer(
+                    border = border,
+                    width = layout.width,
+                    height = layout.height,
+                    backend = backend,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 服务端渲染的透明边框文字层。与最终打印使用同一字体、字号和位置，
+ * 不在 App 里用系统字体模拟，也不需要把整套 CJK 字体打进 APK。
+ */
+@Composable
+private fun BorderOverlayLayer(
+    border: Backend.BorderInfo,
+    width: Int,
+    height: Int,
+    backend: Backend,
+    modifier: Modifier = Modifier
+) {
+    var file by remember(border.text, border.font, border.sizePt, width, height) {
+        mutableStateOf<File?>(null)
+    }
+    var attempted by remember(border.text, border.font, border.sizePt, width, height) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(border.text, border.font, border.sizePt, width, height) {
+        file = withContext(Dispatchers.IO) {
+            backend.borderOverlayFile(
+                border.text,
+                border.font,
+                border.sizePt,
+                width,
+                height,
+                150
             )
         }
+        attempted = true
+    }
+    val overlay = file
+    if (overlay != null) {
+        AsyncImage(
+            model = overlay,
+            contentDescription = null,
+            contentScale = ContentScale.FillBounds,
+            modifier = modifier
+        )
+    } else if (!attempted) {
+        Spacer(modifier = modifier)
     }
 }
 
