@@ -1232,7 +1232,7 @@ private fun GalleryTabRow(
     onTabSelected: (GalleryTab) -> Unit
 ) {
     // 拍摄页相册：系统相册在左，AR 云相册在右。
-    // AR 云相册在 GalleryScreen 内直接展示，不再跳转 CloudAlbumActivity。
+    // AR 云相册在 GalleryScreen 内直接展示。
     val tabs = listOf(GalleryTab.SYSTEM, GalleryTab.AR)
     val selectedTabIndex = tabs.indexOf(selectedTab).takeIf { it >= 0 } ?: 0
     TabRow(

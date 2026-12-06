@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="ar_cloud_album_title">云端相册</string>
     <string name="ar_trash_title">回收站</string>
 </resources>

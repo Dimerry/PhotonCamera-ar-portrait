@@ -10,6 +10,8 @@ build
 local.properties
 app/*/release
 app/release.jks
+app/release.keystore
+.claude/settings.local.json
 .gradle-home
 /MGC
 /AGC
