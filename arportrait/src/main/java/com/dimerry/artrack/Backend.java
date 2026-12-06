@@ -1704,14 +1704,22 @@ public class Backend {
         }
     }
 
-    /** 家庭改名：ar-portrait 未提供该接口 */
+    /** 家庭改名（PATCH /api/v1/families/{id}），成功返回 null */
     public String renameFamily(String id, String name) {
-        return "当前服务端未提供家庭改名接口，请到网页端操作";
+        String n = name == null ? "" : name.trim();
+        if (n.isEmpty()) return "请填写家庭名称";
+        try {
+            JSONObject body = new JSONObject();
+            body.put("name", n);
+            return write("PATCH", "/api/v1/families/" + encode(id), body);
+        } catch (Throwable t) {
+            return "改名失败：" + t.getClass().getSimpleName();
+        }
     }
 
-    /** 删除家庭：ar-portrait 未提供该接口 */
+    /** 解散家庭（DELETE /api/v1/families/{id}），成功返回 null */
     public String deleteFamily(String id) {
-        return "当前服务端未提供删除家庭接口，请到网页端操作";
+        return write("DELETE", "/api/v1/families/" + encode(id), null);
     }
 
     /** 通过用户名把账号加入家庭，成功返回 null */

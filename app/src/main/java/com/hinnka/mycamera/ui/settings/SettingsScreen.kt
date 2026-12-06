@@ -90,7 +90,6 @@ import kotlinx.coroutines.withContext
 import com.dimerry.artrack.Backend
 import com.dimerry.artrack.CloudAlbumActivity
 import com.dimerry.artrack.CrashLog
-import com.dimerry.artrack.FamilyActivity
 import com.dimerry.artrack.TargetStore
 import com.dimerry.artrack.TargetSync
 import com.dimerry.artrack.Trace
@@ -100,7 +99,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.paint
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
@@ -195,7 +193,6 @@ import com.hinnka.mycamera.ui.components.RawNoiseProfileSelector
 import com.hinnka.mycamera.ui.components.RawDcpLensOption
 import com.hinnka.mycamera.ui.components.RawDngMetadataCorrectionSettings
 import com.hinnka.mycamera.ui.components.rawDcpLensOptions
-import com.hinnka.mycamera.ui.components.rememberBackgroundPainter
 import com.hinnka.mycamera.update.AppUpdateManager
 import com.hinnka.mycamera.utils.DeviceUtil
 import com.hinnka.mycamera.viewmodel.CameraViewModel
@@ -250,8 +247,6 @@ private val APP_LANGUAGE_OPTIONS = listOf(
     AppLanguageOption("zh-TW", R.string.settings_language_chinese_traditional),
 )
 
-private val SettingsBackgroundColor = Color(0xFF151515)
-private val SettingsBackgroundScrim = Color.Black.copy(alpha = 0.62f)
 private val SettingsRippleAlpha = RippleAlpha(
     pressedAlpha = 0.04f,
     focusedAlpha = 0.06f,
@@ -340,6 +335,7 @@ fun SettingsScreen(
     onPhantomPipCropClick: () -> Unit,
     onPresetManagementClick: () -> Unit,
     onArAccountClick: () -> Unit = {},
+    onArFamilyClick: () -> Unit = {},
     onArCloudAlbumClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -1024,7 +1020,6 @@ fun SettingsScreen(
         }
     }
 
-    val backgroundPainter = rememberBackgroundPainter(viewModel)
     val settingsRippleConfiguration = remember {
         RippleConfiguration(
             color = Color.White,
@@ -1065,9 +1060,7 @@ fun SettingsScreen(
         Column(
             modifier = modifier
                 .fillMaxSize()
-                .background(SettingsBackgroundColor)
-                .paint(backgroundPainter, contentScale = ContentScale.Crop)
-                .background(SettingsBackgroundScrim)
+                .settingsBackground(viewModel)
                 .navigationBarsPadding()
         ) {
             // 顶部标题栏
@@ -1121,6 +1114,7 @@ fun SettingsScreen(
                         },
                         onPageSelected = { selectedPage = it },
                         onArAccountClick = onArAccountClick,
+                        onArFamilyClick = onArFamilyClick,
                         onArCloudAlbumClick = onArCloudAlbumClick
                     )
                 }
@@ -3273,6 +3267,7 @@ private fun arBorderMode(prefs: SharedPreferences): Int {
 @Composable
 private fun ArAlbumSettingsSection(
     onArAccountClick: () -> Unit,
+    onArFamilyClick: () -> Unit,
     onArCloudAlbumClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -3305,7 +3300,7 @@ private fun ArAlbumSettingsSection(
         if (!backend.loggedIn()) {
             onArAccountClick()
         } else {
-            context.startActivity(Intent(context, FamilyActivity::class.java))
+            onArFamilyClick()
         }
     }
 
@@ -3460,6 +3455,7 @@ private fun SettingsCategoryOverview(
     onPremiumClick: () -> Unit,
     onPageSelected: (SettingsPage) -> Unit,
     onArAccountClick: () -> Unit,
+    onArFamilyClick: () -> Unit,
     onArCloudAlbumClick: () -> Unit
 ) {
     if (showPremium) {
@@ -3470,6 +3466,7 @@ private fun SettingsCategoryOverview(
     // AR 相册置顶：服务器、账号、云端相册、家庭、同步、追踪与错误日志全部平铺在这里
     ArAlbumSettingsSection(
         onArAccountClick = onArAccountClick,
+        onArFamilyClick = onArFamilyClick,
         onArCloudAlbumClick = onArCloudAlbumClick
     )
 

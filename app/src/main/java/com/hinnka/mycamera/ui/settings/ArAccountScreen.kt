@@ -1,6 +1,5 @@
 package com.hinnka.mycamera.ui.settings
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -49,11 +48,10 @@ import com.hinnka.mycamera.R
 import com.hinnka.mycamera.ui.camera.autoRotate
 import com.hinnka.mycamera.ui.theme.AccentColor
 import com.hinnka.mycamera.ui.theme.OnAccentColor
+import com.hinnka.mycamera.viewmodel.CameraViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private val AccountBackgroundColor = Color(0xFF151515)
 
 /**
  * AR 后端账号页。
@@ -64,6 +62,7 @@ private val AccountBackgroundColor = Color(0xFF151515)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArAccountScreen(
+    viewModel: CameraViewModel,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -215,7 +214,7 @@ fun ArAccountScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(AccountBackgroundColor)
+            .settingsBackground(viewModel)
             .navigationBarsPadding()
     ) {
         TopAppBar(
