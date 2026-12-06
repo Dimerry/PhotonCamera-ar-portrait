@@ -14,8 +14,8 @@ android {
         applicationId = "com.hinnka.mycamera"
         minSdk = 30
         targetSdk = 36
-        versionCode = 210
-        versionName = "1.29.2.3-exp35"
+        versionCode = 211
+        versionName = "1.29.2.3-exp36"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         

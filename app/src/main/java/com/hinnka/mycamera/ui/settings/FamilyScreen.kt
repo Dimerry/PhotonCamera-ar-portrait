@@ -62,6 +62,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -868,6 +869,7 @@ private fun FamilyDetailBody(
     onOpenPhoto: (Backend.FamilyPhoto) -> Unit
 ) {
     val empty = family.members.isEmpty() && family.album.isEmpty()
+    val memberNames = family.members.associate { it.id to it.name() }
     when {
         loading && empty -> CenterLoading()
         error != null && empty -> CenterError(error, onRetry)
@@ -938,7 +940,12 @@ private fun FamilyDetailBody(
                             FamilyAlbumCell(
                                 photo = photo,
                                 imageRepo = imageRepo,
-                                showOwner = isGlobalAdmin && photo.ownerName.isNotBlank(),
+                                ownerName = if (isGlobalAdmin) {
+                                    memberNames[photo.ownerId]
+                                        ?: photo.ownerName.takeIf { it.isNotBlank() }
+                                } else {
+                                    null
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .aspectRatio(1f),
@@ -1110,7 +1117,7 @@ private fun FamilyActionRow(
 private fun FamilyAlbumCell(
     photo: Backend.FamilyPhoto,
     imageRepo: FamilyImageRepo,
-    showOwner: Boolean,
+    ownerName: String?,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -1125,9 +1132,9 @@ private fun FamilyAlbumCell(
             imageRepo = imageRepo,
             modifier = Modifier.fillMaxSize()
         )
-        if (showOwner) {
+        if (!ownerName.isNullOrBlank()) {
             Text(
-                text = photo.ownerName,
+                text = ownerName,
                 color = Color.White,
                 fontSize = 10.sp,
                 maxLines = 1,
@@ -1296,7 +1303,8 @@ private fun CenterError(message: String, onRetry: () -> Unit) {
             Text(
                 text = message,
                 color = Color.White.copy(alpha = 0.7f),
-                fontSize = 14.sp
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(12.dp))
             Button(onClick = onRetry) {
@@ -1318,7 +1326,8 @@ private fun CenterHint(message: String) {
             text = message,
             color = Color.White.copy(alpha = 0.55f),
             fontSize = 14.sp,
-            lineHeight = 20.sp
+            lineHeight = 20.sp,
+            textAlign = TextAlign.Center
         )
     }
 }
