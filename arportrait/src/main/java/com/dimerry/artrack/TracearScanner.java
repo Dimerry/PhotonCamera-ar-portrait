@@ -30,7 +30,7 @@ final class TracearScanner {
     /** 运行时输出帧长边；和原 hi 帧 960 对齐，叠加坐标精度不变。 */
     private static final int FRAME_MAX_SIDE = 640;
     /** 丢失后每帧最多尝试几个目标（TraceAR 多目标检测预算）。 */
-    private static final int MAX_PER_FRAME = 4;
+    private static final int MAX_PER_FRAME = detectionBudget();
     /** 同时跟踪的目标数上限；UI 侧最多给 6 个叠加层。 */
     private static final int MAX_TRACKED = 6;
     /**
@@ -109,6 +109,27 @@ final class TracearScanner {
     private volatile boolean released;
     private volatile int buildDone;
     private volatile int buildTotal;
+
+    /**
+     * 检测预算按 SoC 分档：8 Gen 3 用 6，8 Elite/8 Elite Gen 5 用 8，
+     * 其余机型保守 4。640px 分析流下这是帧率与整库轮转的折中。
+     */
+    private static int detectionBudget() {
+        String soc = "";
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                soc = android.os.Build.SOC_MODEL == null ? "" : android.os.Build.SOC_MODEL;
+            }
+            if (soc.isEmpty()) {
+                soc = android.os.Build.HARDWARE == null ? "" : android.os.Build.HARDWARE;
+            }
+        } catch (Throwable ignore) {
+        }
+        String s = soc.toLowerCase(java.util.Locale.US);
+        if (s.contains("sm8650") || s.contains("8 gen 3")) return 6;
+        if (s.contains("sm8750") || s.contains("sm8850") || s.contains("elite")) return 8;
+        return 4;
+    }
 
     TracearScanner(TargetStore store) {
         this.store = store;
