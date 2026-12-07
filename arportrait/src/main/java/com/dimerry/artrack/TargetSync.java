@@ -11,8 +11,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.TimeZone;
 
 /**
@@ -106,7 +108,17 @@ public final class TargetSync {
             r.failed = 1;
             return r;
         }
-        if (items == null || items.isEmpty()) return r;
+        if (items == null) return r;
+
+        // 云端列表现在是「当前账号自己的作品」；把已经从列表消失的远端目标
+        // （例如管理员以前误同步的成员照片）从本地目标库删掉，避免继续被识别。
+        Set<String> remoteIds = new HashSet<>();
+        for (Backend.RemoteItem it : items) if (it != null) remoteIds.add(it.id);
+        for (int i = store.size() - 1; i >= 0; i--) {
+            String rid = store.remoteId(i);
+            if (rid != null && !remoteIds.contains(rid)) store.remove(i);
+        }
+        if (items.isEmpty()) return r;
 
         r.total = items.size();
 
