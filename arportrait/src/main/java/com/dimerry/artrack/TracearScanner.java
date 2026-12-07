@@ -101,8 +101,8 @@ final class TracearScanner {
     private long handle;
     private int adaptiveBudget = DEFAULT_PER_FRAME;
     private int adaptiveApplied = -1;
+    /** 上一帧真正处于 Tracked 的目标数；Detected 不算锁定。 */
     private int adaptiveLocked = 0;
-    private int adaptiveMisses = 0;
     private float adaptiveAvgMs = 0f;
     private int[] storeIndices = new int[0];
     private int[] markerWidths = new int[0];
@@ -189,7 +189,6 @@ final class TracearScanner {
             TracearNative.nativeSetMaxPerFrame(newHandle, DEFAULT_PER_FRAME);
             adaptiveApplied = DEFAULT_PER_FRAME;
             adaptiveLocked = 0;
-            adaptiveMisses = 0;
             adaptiveAvgMs = 0f;
 
             int compiled = 0;
@@ -326,19 +325,22 @@ final class TracearScanner {
      * 引擎未就绪时返回 engineReady=false 的结果（调用方不要当丢失）。
      */
     /**
-     * 自适应检测预算：
+     * 自适应检测预算，按真正处于 Tracked 的目标数分档：
      * - 未锁定：8，快速扫库；
-     * - 已锁定 1~5：6，留 CPU 给跟踪/解码；
-     * - 已锁定 6：0，由 core 停止检测；
-     * - 刚丢锁：8，优先重新捕获；
+     * - 部分锁定（1 ~ MAX_TRACKED-1）：6，留 CPU 给跟踪/解码；
+     * - 全部锁定（MAX_TRACKED）：0，由 core 停止检测；
+     * - 刚刚全部丢锁：计数归零后自然回到 8，优先重新捕获；
      * - 单帧耗时超过 40ms：降到 4，先保帧率（也作为温控退让）。
+     *
+     * <p>Detected 只是本帧新检测到、还没有被 sub-pixel tracker 跟住的槽位，
+     * 不能算“锁定”。旧实现用 out.size() 计数并保留丢锁前的 adaptiveLocked，
+     * 全部丢失后会一直按“满槽”走 0，重新捕获被压到每帧 1 个。</p>
      */
     private void applyAdaptiveBudget() {
         int target;
         if (adaptiveLocked >= MAX_TRACKED) target = 0;
         else if (adaptiveLocked > 0) target = 6;
         else target = 8;
-        if (adaptiveMisses > 0 && adaptiveMisses < 45) target = 8;
         if (adaptiveAvgMs > 40f) target = 4;
         target = Math.max(0, Math.min(8, target));
         if (target != adaptiveApplied && handle != 0) {
@@ -352,14 +354,13 @@ final class TracearScanner {
     }
 
     private void observeAdaptive(java.util.List<ScanResult> out, float nativeMs) {
-        int locked = out == null ? 0 : Math.min(out.size(), MAX_TRACKED);
-        if (locked == 0) {
-            if (adaptiveLocked > 0) adaptiveMisses++;
-            else adaptiveMisses = 0;
-        } else {
-            adaptiveLocked = locked;
-            adaptiveMisses = 0;
+        int tracked = 0;
+        if (out != null) {
+            for (ScanResult r : out) {
+                if (r != null && r.tracked) tracked++;
+            }
         }
+        adaptiveLocked = Math.min(tracked, MAX_TRACKED);
         adaptiveAvgMs = adaptiveAvgMs <= 0f ? nativeMs
                 : adaptiveAvgMs * 0.8f + nativeMs * 0.2f;
     }

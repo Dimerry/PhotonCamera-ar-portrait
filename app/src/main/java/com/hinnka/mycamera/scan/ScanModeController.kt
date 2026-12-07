@@ -95,9 +95,11 @@ class ScanModeController(
         var lookupSeq = 0
         var lastQuad: FloatArray? = null
         var lastArea = 0f
+        /** 最近一帧 core 返回的状态：1 = Detected，2 = Tracked。 */
+        var status = 0
     }
 
-    private class Pending(var hits: Int, var lastSeen: Long, var aspect: Float)
+    private class Pending(var hits: Int, var lastSeen: Long, var aspect: Float, var status: Int)
 
     private class Resum(val positionUs: Long, val savedAt: Long)
 
@@ -296,9 +298,12 @@ class ScanModeController(
         slot.lastSeen = p.lastSeen
         slot.aspect = p.aspect
         slot.candidate = p.hits
+        slot.status = p.status
         slots[storeIdx] = slot
         pending.remove(storeIdx)
-        if (slot.candidate >= 2 && !ui.value.borderOnly) startVideoIfNeeded(slot)
+        if (slot.candidate >= 2 && slot.status == 2 && !ui.value.borderOnly) {
+            startVideoIfNeeded(slot)
+        }
         return true
     }
 
@@ -341,6 +346,7 @@ class ScanModeController(
             if (slot != null) {
                 slot.lastSeen = now
                 slot.aspect = r.targetAspect
+                slot.status = r.status
                 slot.candidate++
                 if (!ui.value.borderOnly) {
                     if (slot.playing) {
@@ -349,16 +355,18 @@ class ScanModeController(
                         v?.showVideo(true)
                         v?.ensureEngine()
                         overlays[slot.viewIndex]?.setMuted(false)
-                    } else if (slot.candidate >= 2) {
+                    } else if (slot.candidate >= 2 && r.status == 2) {
+                        // 视频四边形只由 Tracked 位姿起播；Detected 只负责建槽。
                         startVideoIfNeeded(slot)
                     }
                 }
                 continue
             }
-            val p = pending.getOrPut(r.storeIdx) { Pending(0, now, r.targetAspect) }
+            val p = pending.getOrPut(r.storeIdx) { Pending(0, now, r.targetAspect, r.status) }
             p.hits++
             p.lastSeen = now
             p.aspect = r.targetAspect
+            p.status = r.status
             if (slots.size < MultiVideoGlView.MAX_LIVE && cleanViewIndex() != null) {
                 allocatePending(r.storeIdx, p, now)
             }
@@ -406,7 +414,7 @@ class ScanModeController(
     }
 
     private fun startVideoIfNeeded(slot: Slot) {
-        if (ui.value.borderOnly || slot.playing || slot.lookupPending) return
+        if (ui.value.borderOnly || slot.playing || slot.lookupPending || slot.status != 2) return
         val idx = slot.idx
         val startUs = resumePositions[idx]?.positionUs ?: 0L
         val videoFile = engine.videoFile(idx)
@@ -567,7 +575,8 @@ class ScanModeController(
             }
             slot.lastQuad = accepted.copyOf()
             slot.lastArea = QuadMath.area(accepted)
-            if (slot.playing) setVideoQuadPx(slot, accepted)
+            // 视频四边形只跟 Tracked 位姿走；Detected 帧只用于建槽和画追踪框。
+            if (slot.playing && slot.status == 2) setVideoQuadPx(slot, accepted)
             if (firstQuad == null) {
                 val vw = view.width.toFloat()
                 val vh = view.height.toFloat()
@@ -594,7 +603,7 @@ class ScanModeController(
                     val view = container?.view(slot.viewIndex) ?: continue
                     if (view.width <= 0 || view.height <= 0) continue
                     view.showVideo(true)
-                    setVideoQuadPx(slot, predicted)
+                    if (slot.status == 2) setVideoQuadPx(slot, predicted)
                 }
             }
         }
