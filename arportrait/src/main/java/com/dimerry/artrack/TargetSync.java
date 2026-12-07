@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 云端素材库 -> 本地目标库 的同步器。
@@ -44,6 +45,10 @@ public final class TargetSync {
         public int markers;
         /** 所有记录都已在本地，且没有需要补下载的文件 */
         public boolean upToDate;
+        /** 已有一个同步在跑，本次直接跳过（不重复下载、不并发入库） */
+        public boolean busy;
+        /** 扫描模式退出/重建时取消，本次只处理了一部分记录 */
+        public boolean cancelled;
         /** 失败项明细（照片名 + 原因），同步结果里要能说清楚是哪几张 */
         public final java.util.List<String> failedNames = new java.util.ArrayList<>();
 
@@ -54,6 +59,7 @@ public final class TargetSync {
         }
 
         public String summary() {
+            if (busy) return "目标库同步正在进行中";
             StringBuilder sb = new StringBuilder();
             if (upToDate) {
                 sb.append("目标库已是最新（").append(skipped).append(" 个）");
@@ -83,6 +89,18 @@ public final class TargetSync {
         void onStep(int done, int total);
     }
 
+    /** 同步取消信号：扫描模式退出或重建时，让跑到一半的全库同步在条目间尽快收尾 */
+    public interface Cancel {
+        boolean cancelled();
+    }
+
+    private static boolean cancelled(Cancel cancel) {
+        return cancel != null && cancel.cancelled();
+    }
+
+    /** 全库同步的单航班闸门：同一时刻只允许一个 sync 在跑 */
+    private static final AtomicBoolean SYNCING = new AtomicBoolean();
+
     private TargetSync() {
     }
 
@@ -101,7 +119,35 @@ public final class TargetSync {
      */
     public static Result sync(Context ctx, Backend backend, TargetStore store,
                               File videoDir, Progress cb) {
+        return sync(ctx, backend, store, videoDir, cb, null);
+    }
+
+    /**
+     * @param cancel 可选取消信号；每处理一条记录前检查一次，退出扫描模式时用
+     */
+    public static Result sync(Context ctx, Backend backend, TargetStore store,
+                              File videoDir, Progress cb, Cancel cancel) {
+        // 单航班：扫描模式进入时的自动同步和设置页/相册的手动同步可能同时触发。
+        // 两个同步并行会重复下载，还会把同一张新照片二次入库（目标库 100 变 101）。
+        if (!SYNCING.compareAndSet(false, true)) {
+            Result busy = new Result();
+            busy.busy = true;
+            return busy;
+        }
+        try {
+            return syncLocked(ctx, backend, store, videoDir, cb, cancel);
+        } finally {
+            SYNCING.set(false);
+        }
+    }
+
+    private static Result syncLocked(Context ctx, Backend backend, TargetStore store,
+                                     File videoDir, Progress cb, Cancel cancel) {
         Result r = new Result();
+        if (cancelled(cancel)) {
+            r.cancelled = true;
+            return r;
+        }
         List<Backend.RemoteItem> items;
         try {
             items = backend.items();
@@ -117,6 +163,10 @@ public final class TargetSync {
         Set<String> remoteIds = new HashSet<>();
         for (Backend.RemoteItem it : items) if (it != null) remoteIds.add(it.id);
         for (int i = store.size() - 1; i >= 0; i--) {
+            if (cancelled(cancel)) {
+                r.cancelled = true;
+                return r;
+            }
             String rid = store.remoteId(i);
             if (rid != null && !remoteIds.contains(rid)) store.remove(i);
         }
@@ -134,6 +184,10 @@ public final class TargetSync {
         }
         if (allPresent) {
             for (Backend.RemoteItem it : items) {
+                if (cancelled(cancel)) {
+                    r.cancelled = true;
+                    break;
+                }
                 if (it == null) continue;
                 int exist = store.indexOfRemote(it.id);
                 if (exist >= 0 && videoDir != null && it.hasVideo()) {
@@ -156,6 +210,10 @@ public final class TargetSync {
 
         File dir = cloudDir(ctx);
         for (int i = 0; i < items.size(); i++) {
+            if (cancelled(cancel)) {
+                r.cancelled = true;
+                break;
+            }
             Backend.RemoteItem it = items.get(i);
             if (cb != null) cb.onStep(i, r.total);
             if (it == null) {

@@ -365,6 +365,7 @@ fun GalleryScreen(
             cloudSyncing = false
             val message = when {
                 result == null -> context.getString(R.string.settings_ar_sync_failed)
+                result.busy -> context.getString(R.string.settings_ar_sync_running)
                 result.total == 0 -> context.getString(R.string.settings_ar_sync_empty)
                 else -> result.summary()
             }

@@ -230,9 +230,17 @@ class ScanEngine(
                 val cloud = Backend(appContext)
                 if (cloud.loggedIn()) {
                     listener.onStatus("同步云端目标库…")
-                    TargetSync.sync(appContext, cloud, store, TargetSync.albumDir(appContext)) { done, total ->
-                        listener.onStatus("同步目标 $done/$total")
-                    }
+                    // 退出扫描/重建目标库时立刻取消这次同步，避免旧线程在后台继续下载、
+                    // 和下一次同步并行把同一张照片重复入库。
+                    val cancel = TargetSync.Cancel { !running.get() || gen != buildGen }
+                    TargetSync.sync(
+                        appContext,
+                        cloud,
+                        store,
+                        TargetSync.albumDir(appContext),
+                        { done, total -> listener.onStatus("同步目标 $done/$total") },
+                        cancel,
+                    )
                 }
             } catch (t: Throwable) {
                 Log.w(TAG, "target cloud sync failed", t)

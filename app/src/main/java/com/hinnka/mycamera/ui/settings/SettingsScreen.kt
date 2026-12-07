@@ -3360,6 +3360,8 @@ private fun ArAlbumSettingsSection(
                         }
                         syncing = false
                         val message = when {
+                            result.busy ->
+                                context.getString(R.string.settings_ar_sync_running)
                             result.total == 0 && result.failed > 0 ->
                                 context.getString(R.string.settings_ar_sync_failed)
                             result.total == 0 ->

@@ -205,6 +205,18 @@ public class TargetStore {
 
     /** 带云端来源的目标：remoteId 用于关联云端记录与视频懒下载 */
     public synchronized int add(Bitmap bmp, String name, String remoteId, String videoFile) {
+        if (bmp == null) return -1;
+        // 入库按云端 id 幂等：重叠的两次同步（扫描自动同步 + 手动同步）都可能先判到
+        // 「本地没有」再入库，只有在锁内查重才能挡住第二条重复目标。
+        if (remoteId != null && !remoteId.isEmpty()) {
+            int exist = indexOfRemote(remoteId);
+            if (exist >= 0) {
+                if (videoFile != null && items.get(exist).videoFile == null) {
+                    setVideo(exist, videoFile);
+                }
+                return exist;
+            }
+        }
         return addLocked(bmp, name, remoteId, videoFile);
     }
 
