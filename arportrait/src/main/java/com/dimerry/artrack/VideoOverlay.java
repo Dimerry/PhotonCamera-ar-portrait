@@ -101,6 +101,10 @@ public class VideoOverlay {
     private volatile boolean shutdown = false;
     /** 每次 play/stop 递增；旧解码/音轨线程看到代数变化就自行退出，不能复活。 */
     private volatile int playGen = 0;
+    /** 当前播放头（微秒），目标被回收时保存，再命中时从这里续播。 */
+    private volatile long playheadUs = 0L;
+    /** 本次播放的起始位置（微秒）；0 表示从头播。 */
+    private volatile long resumeUs = 0L;
     private Thread worker;
     private MediaCodec codec;
     private volatile MediaPlayer player;
@@ -118,6 +122,11 @@ public class VideoOverlay {
         return running;
     }
 
+    /** 当前播放头（微秒）。目标被收回前读取它，回来时从该位置续播。 */
+    public long playheadUs() {
+        return playheadUs;
+    }
+
     public void setMuted(boolean value) {
         muted = value;
         MediaPlayer mp = player;
@@ -133,8 +142,16 @@ public class VideoOverlay {
         play(ctx, src, onError, null);
     }
 
+    public void play(Context ctx, Source src, ErrorSink onError, ProgressSink onProgress) {
+        play(ctx, src, onError, onProgress, 0L);
+    }
+
+    /**
+     * @param startUs 续播起点（微秒）；0 表示从头播。目标被换乘位收回后再次命中时，
+     *                ScanModeController 会把上次的 playhead 传进来。
+     */
     public void play(final Context ctx, final Source src, final ErrorSink onError,
-                     final ProgressSink onProgress) {
+                     final ProgressSink onProgress, final long startUs) {
         if (shutdown) {
             if (onError != null) main.post(() -> onError.onError("播放器已释放"));
             return;
@@ -145,6 +162,8 @@ public class VideoOverlay {
         if (running && src.sameAs(current)) return;
         Trace.log("Video", "play src=" + (src.local != null ? src.local.getAbsolutePath() : src.url));
         stop();
+        resumeUs = startUs > 0L ? startUs : 0L;
+        playheadUs = resumeUs;
         VideoGlView v = glView;
         if (v != null) v.setDirectMode(false);
         muted = false;
@@ -308,6 +327,13 @@ public class VideoOverlay {
             } catch (Throwable ignore) {
             }
             ex.selectTrack(vTrack);
+            if (resumeUs > 0L) {
+                try {
+                    ex.seekTo(resumeUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                } catch (Throwable t) {
+                    Trace.log("Decode", "resume seek failed", t);
+                }
+            }
 
             String mime = fmt.getString(MediaFormat.KEY_MIME);
             int rotation = 0;
@@ -537,6 +563,7 @@ public class VideoOverlay {
             if (out >= 0) {
                 boolean render = info.size > 0;
                 if (render) {
+                    playheadUs = info.presentationTimeUs;
                     if (firstPts < 0) {
                         firstPts = info.presentationTimeUs;
                         baseNs = System.nanoTime();
@@ -590,6 +617,19 @@ public class VideoOverlay {
     }
 
     // ---------------- 停止 ----------------
+
+    /**
+     * 异步停止：解码线程的 join 放到后台线程，主线程不被 600ms 卡住。
+     * 完成后回到主线程回调，调用方再摘视图/重建换乘位。
+     */
+    public void stopThen(final Runnable onStopped) {
+        Thread t = new Thread(() -> {
+            stop();
+            if (onStopped != null) main.post(onStopped);
+        }, "video-retire");
+        t.setDaemon(true);
+        t.start();
+    }
 
     public void stop() {
         running = false;

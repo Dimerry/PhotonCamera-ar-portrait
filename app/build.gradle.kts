@@ -14,8 +14,8 @@ android {
         applicationId = "com.dimerry.photoncamera"
         minSdk = 30
         targetSdk = 36
-        versionCode = 224
-        versionName = "1.29.2.3-1-exp9"
+        versionCode = 225
+        versionName = "1.29.2.3-1-exp10"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         

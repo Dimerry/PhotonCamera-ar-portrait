@@ -32,10 +32,12 @@ data class ScanUiState(
 )
 
 /**
- * TraceAR 多目标扫描：最多 6 个目标同时识别、同时播放。
+ * TraceAR 多目标扫描：5 路目标同时播放，第 6 个视图固定留作干净换乘位。
  *
- * <p>每个目标固定占一个 VideoGlView / VideoOverlay；分析帧只更新 6DoF 位姿，
- * 渲染循环按显示时刻逐个目标外推投影，互不影响。</p>
+ * <p>每个在场目标占一个 VideoGlView / VideoOverlay。目标丢失超过 600ms 后，
+ * 若第 6 个目标已经连续命中 2 帧，就把最久未命中的旧目标连视图一起退休：
+ * 新目标在干净换乘位上起播，旧视图摘除并在后台重建，永远不会把旧 SurfaceTexture
+ * 和旧解码队列交给新目标。</p>
  */
 class ScanModeController(
     private val context: Context,
@@ -64,6 +66,12 @@ class ScanModeController(
     private var container: MultiVideoGlView? = null
     private val overlays = arrayOfNulls<VideoOverlay>(MultiVideoGlView.MAX_TARGETS)
     private val slots = LinkedHashMap<Int, Slot>()
+    /** 已命中但还没有视图可给的新目标；视图全满时先在这里累计命中。 */
+    private val pending = LinkedHashMap<Int, Pending>()
+    /** 被换乘位收回的目标：保存播放位置，再命中时从这里续播。 */
+    private val resumePositions = LinkedHashMap<Int, Resum>()
+    /** 正在退休/重建的物理视图，不可分配给任何目标。 */
+    private val viewRetiring = BooleanArray(MultiVideoGlView.MAX_TARGETS)
     private val videoSeq = AtomicInteger()
     @Volatile private var frontCamera = false
     @Volatile private var released = false
@@ -89,6 +97,10 @@ class ScanModeController(
         var lastArea = 0f
     }
 
+    private class Pending(var hits: Int, var lastSeen: Long, var aspect: Float)
+
+    private class Resum(val positionUs: Long, val savedAt: Long)
+
     fun start() {
         refreshBorderMode()
         ui.value = ScanUiState(
@@ -104,7 +116,10 @@ class ScanModeController(
         if (container === view) return
         stopAllVideos()
         slots.clear()
-        overlays.forEach { it?.stop() }
+        pending.clear()
+        resumePositions.clear()
+        viewRetiring.fill(false)
+        overlays.forEach { it?.shutdown() }
         overlays.fill(null)
         container = view
         for (i in 0 until MultiVideoGlView.MAX_TARGETS) {
@@ -144,10 +159,13 @@ class ScanModeController(
         channel.setScanTap(null)
         engine.release()
         stopAllVideos()
-        overlays.forEach { it?.stop() }
+        overlays.forEach { it?.shutdown() }
         overlays.fill(null)
         container = null
         slots.clear()
+        pending.clear()
+        resumePositions.clear()
+        viewRetiring.fill(false)
         ui.value = ScanUiState(status = "")
     }
 
@@ -196,6 +214,8 @@ class ScanModeController(
                     stopRenderLoop()
                     stopAllVideos()
                     slots.clear()
+                    pending.clear()
+                    resumePositions.clear()
                     ui.value = ui.value.copy(quad = emptyList(), weakSignal = false)
                 }
             } else {
@@ -211,29 +231,99 @@ class ScanModeController(
         }
     }
 
+    /** 找一个干净、未被绑定、也未被退休的物理视图。 */
+    private fun cleanViewIndex(): Int? {
+        val c = container ?: return null
+        for (i in 0 until MultiVideoGlView.MAX_TARGETS) {
+            if (viewRetiring[i]) continue
+            if (c.view(i) == null) continue
+            if (slots.values.none { it.viewIndex == i }) return i
+        }
+        return null
+    }
+
+    /** 只在已过 600ms 保持窗口的槽位里选；优先已经停播的目标。 */
+    private fun pickVictim(now: Long): Slot? {
+        val stale = slots.values.filter { now - it.lastSeen > HOLD_MS }
+        if (stale.isEmpty()) return null
+        val stopped = stale.filter { !it.playing }
+        return (if (stopped.isNotEmpty()) stopped else stale).minByOrNull { it.lastSeen }
+    }
+
     /**
-     * 取或建一个目标的槽位。所有视图都已被占用时，先收回「本帧没有命中且已过
-     * 短时保持窗口」的最旧槽位。保持窗口内的目标不能抢，否则一次瞬时丢帧就会
-     * 把正在播放的视频换掉；超出窗口的目标已经由 [handleResults] 收掉播放器，
-     * 这里只做槽位交接。
+     * 把一个旧目标从视图上退休：先隐藏并摘除视图，再异步停解码、重建一个全新
+     * VideoGlView。当前可用的是别的干净备用位，新目标不会拿到这个 viewIndex，
+     * 直到重建完成且 [viewRetiring] 清零。
      */
-    private fun allocateSlot(storeIdx: Int, now: Long): Slot? {
-        slots[storeIdx]?.let { return it }
-        var viewIndex = (0 until MultiVideoGlView.MAX_TARGETS).firstOrNull { i ->
-            slots.values.none { it.viewIndex == i }
+    private fun detachSlot(slot: Slot, now: Long) {
+        val idx = slot.idx
+        val vi = slot.viewIndex
+        val oldOverlay = overlays[vi]
+        val pos = oldOverlay?.playheadUs() ?: 0L
+        if (pos > 0L) resumePositions[idx] = Resum(pos, now)
+        slots.remove(idx)
+        slot.lastQuad = null
+        slot.lastArea = 0f
+        slot.playing = false
+        slot.lookupPending = false
+        slot.lookupSeq++
+        overlays[vi] = null
+        viewRetiring[vi] = true
+        sceneGain[vi] = 1f
+        container?.view(vi)?.showVideo(false)
+        val oldView = container?.detachView(vi)
+        val rebuild = Runnable {
+            Thread({
+                oldOverlay?.shutdown()
+                oldView?.shutdown()
+                mainHandler.post {
+                    if (released) return@post
+                    val c = container ?: return@post
+                    if (c !== container) return@post
+                    if (c.view(vi) == null) c.attachFreshView(vi)
+                    viewRetiring[vi] = false
+                    pumpPending(SystemClock.elapsedRealtime())
+                }
+            }, "photon-view-retire").apply { isDaemon = true }.start()
         }
-        if (viewIndex == null) {
-            val expired = slots.values
-                .filter { now - it.lastSeen > HOLD_MS }
-                .minByOrNull { it.lastSeen }
-            if (expired != null) {
-                viewIndex = expired.viewIndex
-                stopSlotVideo(expired)
-                slots.remove(expired.idx)
+        if (oldOverlay != null) oldOverlay.stopThen(rebuild) else rebuild.run()
+    }
+
+    /** 从 pending 里给一个目标发干净视图；没有干净视图就保留 pending。 */
+    private fun allocatePending(storeIdx: Int, p: Pending, now: Long): Boolean {
+        val viewIndex = cleanViewIndex() ?: return false
+        val slot = Slot(storeIdx, viewIndex)
+        slot.lastSeen = p.lastSeen
+        slot.aspect = p.aspect
+        slot.candidate = p.hits
+        slots[storeIdx] = slot
+        pending.remove(storeIdx)
+        if (slot.candidate >= 2 && !ui.value.borderOnly) startVideoIfNeeded(slot)
+        return true
+    }
+
+    /**
+     * 把 pending 目标送上视图：
+     * - 槽位未满且有空闲视图：直接发；
+     * - 已满 5 路：必须等 pending 连续命中 2 帧，选一个超过 600ms 未命中的旧槽位退休，
+     *   新目标立刻用干净备用位起播，旧目标的 viewIndex 进入后台重建。
+     */
+    private fun pumpPending(now: Long) {
+        while (!released) {
+            val canAdd = slots.size < MultiVideoGlView.MAX_LIVE && cleanViewIndex() != null
+            val toStart = pending.entries
+                .filter { now - it.value.lastSeen <= HOLD_MS && (canAdd || it.value.hits >= 2) }
+                .maxByOrNull { it.value.lastSeen }
+                ?: return
+            if (canAdd) {
+                if (allocatePending(toStart.key, toStart.value, now)) continue
+                return
             }
+            if (cleanViewIndex() == null) return
+            val victim = pickVictim(now) ?: return
+            detachSlot(victim, now)
+            if (!allocatePending(toStart.key, toStart.value, now)) return
         }
-        val free = viewIndex ?: return null
-        return Slot(storeIdx, free).also { slots[storeIdx] = it }
     }
 
     private fun handleResults(results: List<ScanEngine.ScanResult>) {
@@ -247,40 +337,54 @@ class ScanModeController(
         // 新目标会把后面才处理、但本帧其实还有结果的旧目标槽位抢走。
         valid.forEach { r -> slots[r.storeIdx]?.lastSeen = now }
         for (r in valid) {
-            val slot = allocateSlot(r.storeIdx, now) ?: continue
-            slot.lastSeen = now
-            slot.aspect = r.targetAspect
-            slot.candidate++
-            if (!ui.value.borderOnly) {
-                if (slot.playing) {
-                    // 目标短暂移出画面后回来：解码器还在，直接恢复显示，不能等
-                    // 2.5s 后才重新起播，否则会明显卡住。
-                    val v = container?.view(slot.viewIndex)
-                    v?.showVideo(true)
-                    v?.ensureEngine()
-                    overlays[slot.viewIndex]?.setMuted(false)
-                } else if (slot.candidate >= 2) {
-                    startVideoIfNeeded(slot)
+            val slot = slots[r.storeIdx]
+            if (slot != null) {
+                slot.lastSeen = now
+                slot.aspect = r.targetAspect
+                slot.candidate++
+                if (!ui.value.borderOnly) {
+                    if (slot.playing) {
+                        // 目标短暂移出画面后回来：解码器还在，直接恢复显示，原位置续播。
+                        val v = container?.view(slot.viewIndex)
+                        v?.showVideo(true)
+                        v?.ensureEngine()
+                        overlays[slot.viewIndex]?.setMuted(false)
+                    } else if (slot.candidate >= 2) {
+                        startVideoIfNeeded(slot)
+                    }
                 }
+                continue
+            }
+            val p = pending.getOrPut(r.storeIdx) { Pending(0, now, r.targetAspect) }
+            p.hits++
+            p.lastSeen = now
+            p.aspect = r.targetAspect
+            if (slots.size < MultiVideoGlView.MAX_LIVE && cleanViewIndex() != null) {
+                allocatePending(r.storeIdx, p, now)
             }
         }
-        // 没出现在本帧的目标：先隐藏/静音，超过 2.5s 再收掉播放器。
-        // 超过视频保持窗口的槽位必须从表里移除并归还 viewIndex，否则扫描过的
-        // 目标会永久占住视图，后续新目标无论识别成功多少次都分不到叠加层。
-        val expired = ArrayList<Int>()
+        // 没出现在本帧的目标：先隐藏/静音；超过视频保持窗口停解码但保留槽位，
+        // 回来时仍可从保存位置续播；只有容量不足时才把整槽退休并重建视图。
         slots.values.forEach { slot ->
             if (!seen.contains(slot.idx) && now - slot.lastSeen > HOLD_MS) {
                 slot.lastQuad = null
                 if (now - slot.lastSeen > VIDEO_HOLD_MS) {
-                    stopSlotVideo(slot)
-                    expired.add(slot.idx)
+                    if (slot.playing) {
+                        val pos = overlays[slot.viewIndex]?.playheadUs() ?: 0L
+                        if (pos > 0L) resumePositions[slot.idx] = Resum(pos, now)
+                        stopSlotVideo(slot)
+                    }
                 } else {
                     container?.view(slot.viewIndex)?.showVideo(false)
                     overlays[slot.viewIndex]?.setMuted(true)
                 }
             }
         }
-        for (idx in expired) slots.remove(idx)
+        val deadPending = pending.filter { now - it.value.lastSeen > HOLD_MS }.keys
+        for (idx in deadPending) pending.remove(idx)
+        val oldResume = resumePositions.filter { now - it.value.savedAt > RESUME_HOLD_MS }.keys
+        for (idx in oldResume) resumePositions.remove(idx)
+        pumpPending(now)
         val active = slots.values.count { now - it.lastSeen <= HOLD_MS }
         ui.value = ui.value.copy(
             status = if (active > 0) "自动识别 · $active 个目标" else statusText(),
@@ -295,14 +399,21 @@ class ScanModeController(
         }
     }
 
+    private fun ensureOverlay(idx: Int): VideoOverlay? {
+        overlays[idx]?.let { return it }
+        val view = container?.view(idx) ?: return null
+        return VideoOverlay().also { it.attach(view); overlays[idx] = it }
+    }
+
     private fun startVideoIfNeeded(slot: Slot) {
         if (ui.value.borderOnly || slot.playing || slot.lookupPending) return
         val idx = slot.idx
+        val startUs = resumePositions[idx]?.positionUs ?: 0L
         val videoFile = engine.videoFile(idx)
         if (videoFile != null) {
             val f = File(videoFile)
             if (f.exists() && f.length() > 0) {
-                playFile(slot, f)
+                playFile(slot, f, startUs)
                 return
             }
         }
@@ -323,35 +434,39 @@ class ScanModeController(
                 if (vn.isNullOrBlank()) return@post
                 val ext = if (vn.contains('.')) vn.substring(vn.lastIndexOf('.')) else ".mp4"
                 val cache = File(engine.store.videosDir(), "$rid$ext")
-                playStream(slot, backend.absolute("/f/$vn"), cache)
+                playStream(slot, backend.absolute("/f/$vn"), cache, startUs)
             }
         }, "photon-scan-video").start()
     }
 
-    private fun playFile(slot: Slot, file: File) {
+    private fun playFile(slot: Slot, file: File, startUs: Long) {
         val view = container?.view(slot.viewIndex) ?: return
-        val overlay = overlays[slot.viewIndex] ?: return
+        val overlay = ensureOverlay(slot.viewIndex) ?: return
+        resumePositions.remove(slot.idx)
         slot.playing = true
         view.setTargetAspect(slot.aspect)
-        view.showVideo(true)
+        view.showVideo(false)
         view.ensureEngine()
         view.reset()
-        overlay.play(context, VideoOverlay.Source.ofFile(file)) { msg ->
+        overlay.play(context, VideoOverlay.Source.ofFile(file), { msg ->
             Log.w(TAG, "video play failed: $msg")
-        }
+        }, null, startUs)
+        view.showVideo(true)
     }
 
-    private fun playStream(slot: Slot, url: String, cache: File) {
+    private fun playStream(slot: Slot, url: String, cache: File, startUs: Long) {
         val view = container?.view(slot.viewIndex) ?: return
-        val overlay = overlays[slot.viewIndex] ?: return
+        val overlay = ensureOverlay(slot.viewIndex) ?: return
+        resumePositions.remove(slot.idx)
         slot.playing = true
         view.setTargetAspect(slot.aspect)
-        view.showVideo(true)
+        view.showVideo(false)
         view.ensureEngine()
         view.reset()
-        overlay.play(context, VideoOverlay.Source.streaming(url, backend.cookieHeader(), cache)) { msg ->
+        overlay.play(context, VideoOverlay.Source.streaming(url, backend.cookieHeader(), cache), { msg ->
             Log.w(TAG, "video stream failed: $msg")
-        }
+        }, null, startUs)
+        view.showVideo(true)
     }
 
     private fun stopSlotVideo(slot: Slot) {
@@ -539,5 +654,7 @@ class ScanModeController(
         private const val TAG = "PhotonScanMode"
         private const val HOLD_MS = 600L
         private const val VIDEO_HOLD_MS = 10_000L
+        /** 被收回目标的续播位置记忆时长。 */
+        private const val RESUME_HOLD_MS = 60_000L
     }
 }
