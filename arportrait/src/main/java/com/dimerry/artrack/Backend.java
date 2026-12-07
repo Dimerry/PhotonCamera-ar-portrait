@@ -124,6 +124,8 @@ public class Backend {
         public String familyId;
         public String deletedAt;
         public String createdAt;
+        /** 拍摄时间（ISO）；为空时排序回退 createdAt */
+        public String takenAt;
         public long sizeBytes;
         public int width;
         public int height;
@@ -481,6 +483,7 @@ public class Backend {
         it.familyId = cleanName(o.optString("familyId", ""));
         it.deletedAt = cleanName(o.optString("deletedAt", ""));
         it.createdAt = o.optString("createdAt", "");
+        it.takenAt = cleanName(o.optString("takenAt", ""));
         it.sizeBytes = o.optLong("sizeBytes", 0);
         it.note = cleanName(o.optString("note", ""));
         it.width = o.optInt("width", 0);

@@ -40,6 +40,8 @@ public final class TargetSync {
         public int failed;
         /** 本次额外登记到目标上的本地视频数 */
         public int videos;
+        /** 本次下载的服务端预编译 marker 数 */
+        public int markers;
         /** 所有记录都已在本地，且没有需要补下载的文件 */
         public boolean upToDate;
         /** 失败项明细（照片名 + 原因），同步结果里要能说清楚是哪几张 */
@@ -143,6 +145,7 @@ public final class TargetSync {
                         r.videos++;
                     }
                 }
+                if (it.hasVideo() && ensureMarker(backend, store, exist, it.id)) r.markers++;
                 r.skipped++;
             }
             r.upToDate = true;
@@ -169,6 +172,7 @@ public final class TargetSync {
                         r.videos++;
                     }
                 }
+                if (it.hasVideo() && ensureMarker(backend, store, exist, it.id)) r.markers++;
                 r.skipped++;
                 continue;
             }
@@ -213,11 +217,36 @@ public final class TargetSync {
             } else {
                 r.added++;
                 if (vp != null) r.videos++;
+                if (it.hasVideo() && ensureMarker(backend, store, idx, it.id)) r.markers++;
             }
         }
         store.flushWrites();
         if (cb != null) cb.onStep(r.total, r.total);
         return r;
+    }
+
+    /**
+     * 下载服务端预编译的 .tracear 到本地缓存；失败不影响目标同步，扫描时会回退本机编译。
+     * 服务端 marker 端点只对带视频的可见作品开放。
+     */
+    private static boolean ensureMarker(Backend backend, TargetStore store, int idx, String itemId) {
+        if (idx < 0 || itemId == null || itemId.isEmpty()) return false;
+        try {
+            File src = store.fileFor(idx);
+            if (src == null) return false;
+            File cache = store.tracearCacheFile(src.getName(), TracearScanner.MARKER_MAX_SIDE);
+            if (cache.exists() && cache.length() > 16) return false;
+            File dir = cache.getParentFile();
+            if (dir != null && !dir.exists()) dir.mkdirs();
+            long got = backend.downloadFresh(
+                "/api/v1/scan/marker/" + itemId + "?size=" + TracearScanner.MARKER_MAX_SIDE,
+                cache);
+            if (got > 16) return true;
+            if (cache.exists()) cache.delete();
+        } catch (Throwable t) {
+            Log.w(TAG, "marker download failed " + itemId, t);
+        }
+        return false;
     }
 
     /**

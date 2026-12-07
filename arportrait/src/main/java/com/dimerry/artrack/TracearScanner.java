@@ -26,7 +26,7 @@ final class TracearScanner {
 
     private static final String TAG = "TracearScanner";
     /** 编译标记时的长边。TraceAR 网页版默认 512，这里留一点余量给远距离目标。 */
-    private static final int MARKER_MAX_SIDE = 640;
+    static final int MARKER_MAX_SIDE = 640;
     /** 运行时输出帧长边；和原 hi 帧 960 对齐，叠加坐标精度不变。 */
     private static final int FRAME_MAX_SIDE = 640;
     /** 丢失后每帧最多尝试几个目标（TraceAR 多目标检测预算）。 */

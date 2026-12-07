@@ -275,7 +275,34 @@ fun GalleryScreen(
     var cloudDetailIndex by remember { mutableStateOf<Int?>(null) }
     var showCloudDeleteDialog by remember { mutableStateOf(false) }
     var cloudPrintMode by remember { mutableStateOf<String?>(null) }
+    // 云相册排序：拍摄时间/添加时间，默认拍摄时间新的在上。
+    var cloudSortTaken by rememberSaveable { mutableStateOf(true) }
+    var cloudSortDesc by rememberSaveable { mutableStateOf(true) }
     val isCloudSelectionMode = selectedTab == GalleryTab.AR && cloudSelected.isNotEmpty()
+
+    fun sortCloud(list: List<com.dimerry.artrack.Backend.RemoteItem>): List<com.dimerry.artrack.Backend.RemoteItem> {
+        val cmp = compareBy<com.dimerry.artrack.Backend.RemoteItem> {
+            val key = if (cloudSortTaken) {
+                it.takenAt?.takeIf { v -> v.isNotEmpty() } ?: it.createdAt
+            } else {
+                it.createdAt
+            }
+            key ?: ""
+        }.thenBy { it.createdAt ?: "" }
+        return if (cloudSortDesc) list.sortedWith(cmp.reversed()) else list.sortedWith(cmp)
+    }
+
+    fun cycleCloudSort() {
+        when {
+            cloudSortTaken && cloudSortDesc -> cloudSortDesc = false
+            cloudSortTaken && !cloudSortDesc -> { cloudSortTaken = false; cloudSortDesc = true }
+            !cloudSortTaken && cloudSortDesc -> cloudSortDesc = false
+            else -> { cloudSortTaken = true; cloudSortDesc = true }
+        }
+        cloudItems = sortCloud(cloudItems)
+    }
+
+    fun cloudSortLabel(): String = (if (cloudSortTaken) "拍" else "加") + if (cloudSortDesc) "↓" else "↑"
 
     fun refreshCloud(showLoading: Boolean = true) {
         cloudLoggedIn = cloudBackend.loggedIn()
@@ -301,7 +328,7 @@ fun GalleryScreen(
                 cloudError = context.getString(R.string.settings_ar_cloud_load_failed)
             } else {
                 cloudError = null
-                cloudItems = result.sortedByDescending { it.createdAt ?: "" }
+                cloudItems = sortCloud(result)
                 cloudSelected = cloudSelected.filter { id -> cloudItems.any { it.id == id } }.toSet()
             }
         }
@@ -592,6 +619,14 @@ fun GalleryScreen(
                                         IconButton(onClick = { cloudPrintMode = "sheet" }, enabled = cloudSelected.size >= 2) {
                                             Icon(imageVector = AppIcons.Collage, contentDescription = "拼版打印", tint = Color.White)
                                         }
+                                        IconButton(onClick = { cycleCloudSort() }) {
+                                            Text(
+                                                text = cloudSortLabel(),
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                         IconButton(onClick = { showCloudDeleteDialog = true }) {
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
@@ -602,6 +637,14 @@ fun GalleryScreen(
                                     }
 
                                     tab == GalleryTab.AR -> {
+                                        IconButton(onClick = { cycleCloudSort() }) {
+                                            Text(
+                                                text = cloudSortLabel(),
+                                                color = Color.White,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                         IconButton(onClick = {
                                             context.startActivity(
                                                 android.content.Intent(context, com.dimerry.artrack.TrashActivity::class.java)
@@ -627,18 +670,7 @@ fun GalleryScreen(
                                                 }
                                             )
                                         }
-                                        if (cloudLoggedIn) {
-                                            IconButton(
-                                                enabled = !cloudRefreshing,
-                                                onClick = { refreshCloud() }
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Refresh,
-                                                    contentDescription = stringResource(R.string.refresh),
-                                                    tint = Color.White
-                                                )
-                                            }
-                                        } else {
+                                        if (!cloudLoggedIn) {
                                             IconButton(onClick = onArAccountClick) {
                                                 Icon(
                                                     imageVector = Icons.Default.AccountCircle,
