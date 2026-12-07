@@ -375,6 +375,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        cameraViewModel.resumeScanPlayback()
+    }
+
+    override fun onStop() {
+        // 应用退到后台/锁屏：叠加视频的解码器和音频不会随 Camera2 会话自动停，
+        // 必须显式收掉，避免后台继续播放。
+        cameraViewModel.pauseScanPlayback()
+        super.onStop()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

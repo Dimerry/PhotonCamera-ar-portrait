@@ -231,7 +231,18 @@ class ScanModeController(
             slot.lastSeen = now
             slot.aspect = r.targetAspect
             slot.candidate++
-            if (!ui.value.borderOnly && slot.candidate >= 2) startVideoIfNeeded(slot)
+            if (!ui.value.borderOnly) {
+                if (slot.playing) {
+                    // 目标短暂移出画面后回来：解码器还在，直接恢复显示，不能等
+                    // 2.5s 后才重新起播，否则会明显卡住。
+                    val v = container?.view(slot.viewIndex)
+                    v?.showVideo(true)
+                    v?.ensureEngine()
+                    overlays[slot.viewIndex]?.setMuted(false)
+                } else if (slot.candidate >= 2) {
+                    startVideoIfNeeded(slot)
+                }
+            }
         }
         // 没出现在本帧的目标：先隐藏/静音，超过 2.5s 再收掉播放器。
         slots.values.forEach { slot ->
@@ -443,6 +454,6 @@ class ScanModeController(
     companion object {
         private const val TAG = "PhotonScanMode"
         private const val HOLD_MS = 260L
-        private const val VIDEO_HOLD_MS = 2_500L
+        private const val VIDEO_HOLD_MS = 10_000L
     }
 }
