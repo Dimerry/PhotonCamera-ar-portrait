@@ -31,8 +31,8 @@ final class TracearScanner {
     private static final int FRAME_MAX_SIDE = 640;
     /** 自适应检测预算的初始值；运行中按锁定数和帧耗时调整。 */
     private static final int DEFAULT_PER_FRAME = 8;
-    /** 同时跟踪的目标数上限；UI 侧最多给 6 个叠加层。 */
-    private static final int MAX_TRACKED = 6;
+    /** 同时跟踪的目标数上限；必须和 UI 的叠加层容量一致。 */
+    private static final int MAX_TRACKED = MultiVideoGlView.MAX_TARGETS;
     /**
      * 标记的物理宽度（协议单位）。位姿渲染按「1 = 标记宽」投影：
      * TracearPose 的对象坐标固定用 [-0.5, 0.5]，这里必须与它保持一致。

@@ -211,25 +211,43 @@ class ScanModeController(
         }
     }
 
+    /**
+     * 取或建一个目标的槽位。所有视图都已被占用时，先收回「本帧没有命中且已过
+     * 短时保持窗口」的最旧槽位。保持窗口内的目标不能抢，否则一次瞬时丢帧就会
+     * 把正在播放的视频换掉；超出窗口的目标已经由 [handleResults] 收掉播放器，
+     * 这里只做槽位交接。
+     */
+    private fun allocateSlot(storeIdx: Int, now: Long): Slot? {
+        slots[storeIdx]?.let { return it }
+        var viewIndex = (0 until MultiVideoGlView.MAX_TARGETS).firstOrNull { i ->
+            slots.values.none { it.viewIndex == i }
+        }
+        if (viewIndex == null) {
+            val expired = slots.values
+                .filter { now - it.lastSeen > HOLD_MS }
+                .minByOrNull { it.lastSeen }
+            if (expired != null) {
+                viewIndex = expired.viewIndex
+                stopSlotVideo(expired)
+                slots.remove(expired.idx)
+            }
+        }
+        val free = viewIndex ?: return null
+        return Slot(storeIdx, free).also { slots[storeIdx] = it }
+    }
+
     private fun handleResults(results: List<ScanEngine.ScanResult>) {
         if (released) return
         refreshBorderMode()
         val now = SystemClock.elapsedRealtime()
         val valid = results.filter { it.engineReady && it.storeIdx >= 0 && it.poseValid }
         val seen = HashSet<Int>()
+        valid.forEach { seen.add(it.storeIdx) }
+        // 先把本帧命中的已有槽位记成最新，再给新目标腾位；否则同一帧里先处理的
+        // 新目标会把后面才处理、但本帧其实还有结果的旧目标槽位抢走。
+        valid.forEach { r -> slots[r.storeIdx]?.lastSeen = now }
         for (r in valid) {
-            seen.add(r.storeIdx)
-            val existing = slots[r.storeIdx]
-            val slot: Slot
-            if (existing != null) {
-                slot = existing
-            } else {
-                val free = (0 until MultiVideoGlView.MAX_TARGETS).firstOrNull { i ->
-                    slots.values.none { it.viewIndex == i }
-                } ?: continue
-                slot = Slot(r.storeIdx, free)
-                slots[r.storeIdx] = slot
-            }
+            val slot = allocateSlot(r.storeIdx, now) ?: continue
             slot.lastSeen = now
             slot.aspect = r.targetAspect
             slot.candidate++
@@ -247,17 +265,22 @@ class ScanModeController(
             }
         }
         // 没出现在本帧的目标：先隐藏/静音，超过 2.5s 再收掉播放器。
+        // 超过视频保持窗口的槽位必须从表里移除并归还 viewIndex，否则扫描过的
+        // 目标会永久占住视图，后续新目标无论识别成功多少次都分不到叠加层。
+        val expired = ArrayList<Int>()
         slots.values.forEach { slot ->
             if (!seen.contains(slot.idx) && now - slot.lastSeen > HOLD_MS) {
                 slot.lastQuad = null
                 if (now - slot.lastSeen > VIDEO_HOLD_MS) {
                     stopSlotVideo(slot)
+                    expired.add(slot.idx)
                 } else {
                     container?.view(slot.viewIndex)?.showVideo(false)
                     overlays[slot.viewIndex]?.setMuted(true)
                 }
             }
         }
+        for (idx in expired) slots.remove(idx)
         val active = slots.values.count { now - it.lastSeen <= HOLD_MS }
         ui.value = ui.value.copy(
             status = if (active > 0) "自动识别 · $active 个目标" else statusText(),
