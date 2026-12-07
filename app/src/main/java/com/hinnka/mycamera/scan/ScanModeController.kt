@@ -249,6 +249,7 @@ class ScanModeController(
         // 没出现在本帧的目标：先隐藏/静音，超过 2.5s 再收掉播放器。
         slots.values.forEach { slot ->
             if (!seen.contains(slot.idx) && now - slot.lastSeen > HOLD_MS) {
+                slot.lastQuad = null
                 if (now - slot.lastSeen > VIDEO_HOLD_MS) {
                     stopSlotVideo(slot)
                 } else {
