@@ -85,6 +85,8 @@ class ScanModeController(
         var playing = false
         var lookupPending = false
         var lookupSeq = 0
+        var lastQuad: FloatArray? = null
+        var lastArea = 0f
     }
 
     fun start() {
@@ -329,6 +331,8 @@ class ScanModeController(
     }
 
     private fun stopSlotVideo(slot: Slot) {
+        slot.lastQuad = null
+        slot.lastArea = 0f
         slot.playing = false
         slot.lookupPending = false
         slot.lookupSeq++
@@ -379,29 +383,85 @@ class ScanModeController(
     private fun onRenderFrame(frameTimeNs: Long) {
         if (!renderLoop || released) return
         val now = SystemClock.elapsedRealtime()
-        var firstQuad: List<Float>? = null
-        var any = false
+        val active = ArrayList<Slot>()
+        val current = HashMap<Int, FloatArray>()
         for (slot in slots.values) {
             if (now - slot.lastSeen > HOLD_MS) continue
             val view = container?.view(slot.viewIndex) ?: continue
             if (view.width <= 0 || view.height <= 0) continue
             if (!engine.project(slot.idx, now, view.width, view.height, frontCamera, renderQuad)) continue
-            any = true
             if (!isConvexQuad(renderQuad)) continue
-            if (slot.playing) setVideoQuadPx(slot, renderQuad)
+            active.add(slot)
+            current[slot.idx] = renderQuad.clone()
+        }
+
+        // 以「上一帧面积最大且当前仍可见」的目标作为稳定参照。
+        val ref = active.maxByOrNull { if (it.lastArea > 1f) it.lastArea else QuadMath.area(current[it.idx]!!) }
+        val refH = if (ref != null) {
+            val prev = ref.lastQuad
+            val cur = current[ref.idx]
+            if (prev != null && cur != null) QuadMath.homography(prev, cur) else null
+        } else null
+
+        var firstQuad: List<Float>? = null
+        for (slot in active) {
+            val view = container?.view(slot.viewIndex) ?: continue
+            val measured = current[slot.idx] ?: continue
+            var accepted = measured
+            if (refH != null && slot !== ref) {
+                val prev = slot.lastQuad
+                if (prev != null) {
+                    val predicted = QuadMath.applyQuad(refH, prev)
+                    val diag = Math.hypot(
+                        (measured[4] - measured[0]).toDouble(),
+                        (measured[5] - measured[1]).toDouble()
+                    ).toFloat().coerceAtLeast(1f)
+                    val err = QuadMath.meanCornerError(measured, predicted)
+                    accepted = if (err > diag * 0.10f) {
+                        // 大目标平稳、小目标突然偏离：以参照运动预测值兜底。
+                        predicted
+                    } else {
+                        // 正常帧也做一点预测融合，压掉小目标的高频抖动。
+                        FloatArray(8) { i -> measured[i] * 0.75f + predicted[i] * 0.25f }
+                    }
+                }
+            }
+            slot.lastQuad = accepted.copyOf()
+            slot.lastArea = QuadMath.area(accepted)
+            if (slot.playing) setVideoQuadPx(slot, accepted)
             if (firstQuad == null) {
                 val vw = view.width.toFloat()
                 val vh = view.height.toFloat()
                 val nq = ArrayList<Float>(8)
                 for (i in 0 until 4) {
-                    nq.add((renderQuad[i * 2] / vw).coerceIn(0f, 1f))
-                    nq.add((renderQuad[i * 2 + 1] / vh).coerceIn(0f, 1f))
+                    nq.add((accepted[i * 2] / vw).coerceIn(0f, 1f))
+                    nq.add((accepted[i * 2 + 1] / vh).coerceIn(0f, 1f))
                 }
                 firstQuad = nq
             }
         }
+
+        // 短时丢失：用参照目标的帧间运动继续预测，保持视频贴在纸面上，
+        // 避免目标数在 2↔3 之间跳时视频突然消失。
+        if (refH != null) {
+            for (slot in slots.values) {
+                if (active.contains(slot)) continue
+                if (now - slot.lastSeen > HOLD_MS) continue
+                val prev = slot.lastQuad ?: continue
+                val predicted = QuadMath.applyQuad(refH, prev)
+                slot.lastQuad = predicted
+                slot.lastArea = QuadMath.area(predicted)
+                if (slot.playing) {
+                    val view = container?.view(slot.viewIndex) ?: continue
+                    if (view.width <= 0 || view.height <= 0) continue
+                    view.showVideo(true)
+                    setVideoQuadPx(slot, predicted)
+                }
+            }
+        }
+
         if (firstQuad != null) ui.value = ui.value.copy(quad = firstQuad)
-        if (any) {
+        if (active.isNotEmpty()) {
             Choreographer.getInstance().postFrameCallback(renderCallback)
         } else {
             renderLoop = false
@@ -453,7 +513,7 @@ class ScanModeController(
 
     companion object {
         private const val TAG = "PhotonScanMode"
-        private const val HOLD_MS = 260L
+        private const val HOLD_MS = 600L
         private const val VIDEO_HOLD_MS = 10_000L
     }
 }
