@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
 import com.dimerry.artrack.Backend
+import com.dimerry.artrack.MultiVideoGlView
 import com.dimerry.artrack.ScanEngine
 import com.dimerry.artrack.VideoGlView
 import com.dimerry.artrack.VideoOverlay
@@ -22,22 +23,19 @@ import kotlin.math.abs
 
 data class ScanUiState(
     val status: String = "正在启动扫描…",
-    /** 显示方向归一化四角，TL,TR,BR,BL；空表示没有锁定。 */
+    /** 最近一个锁定目标的显示方向归一化四角；多目标时只画一个框。 */
     val quad: List<Float> = emptyList(),
-    /** 识别质量低：独立小红点，不再拼进状态文字里改变胶囊宽度。 */
+    /** 识别质量低：独立小红点。 */
     val weakSignal: Boolean = false,
-    /** 追踪框三态：关闭时不画框；仅追踪框时只画框不叠视频。 */
     val showBorder: Boolean = true,
     val borderOnly: Boolean = false,
 )
 
 /**
- * 把 ar-portrait 的 TraceAR 识别引擎接到 Photon Camera 的预览 YUV 管线上。
- * 帧由 Camera2Controller 的 previewYuvChannel 复制一份租约过来，不额外开相机。
+ * TraceAR 多目标扫描：最多 6 个目标同时识别、同时播放。
  *
- * <p>分析帧只负责更新 6DoF 位姿；渲染循环每个 vsync 按显示时刻外推并投影一次，
- * 追踪框和叠加视频都吃这同一组四角。旧的 QuadSmoother / 陀螺仪预测 / 单应四边形
- * 平滑链路已移除。</p>
+ * <p>每个目标固定占一个 VideoGlView / VideoOverlay；分析帧只更新 6DoF 位姿，
+ * 渲染循环按显示时刻逐个目标外推投影，互不影响。</p>
  */
 class ScanModeController(
     private val context: Context,
@@ -49,47 +47,45 @@ class ScanModeController(
     private val resultPending = AtomicBoolean(false)
 
     private val engine = ScanEngine(context.applicationContext, object : ScanEngine.Listener {
-        override fun onReady() {
-            if (!released) publishStatus()
-        }
-
+        override fun onReady() { if (!released) publishStatus() }
         override fun onStatus(text: String) {
-            if (released) return
-            ui.value = ui.value.copy(status = text)
+            if (!released) ui.value = ui.value.copy(status = text)
         }
-
-        override fun onResult(result: ScanEngine.ScanResult?) {
-            // 场景光斑/位姿都在引擎线程算完，UI、视频起播和 GL 视图必须回主线程。
+        override fun onResults(results: List<ScanEngine.ScanResult>) {
             if (!resultPending.compareAndSet(false, true)) return
             mainHandler.post {
                 resultPending.set(false)
-                handleResult(result)
+                handleResults(results)
             }
         }
     })
 
     private val backend = Backend(context.applicationContext)
-    private var videoView: VideoGlView? = null
-    private var videoOverlay: VideoOverlay? = null
-    private var videoIdx = -1
-    private var videoLookupIdx = -1
+    private var container: MultiVideoGlView? = null
+    private val overlays = arrayOfNulls<VideoOverlay>(MultiVideoGlView.MAX_TARGETS)
+    private val slots = LinkedHashMap<Int, Slot>()
     private val videoSeq = AtomicInteger()
     @Volatile private var frontCamera = false
     @Volatile private var released = false
     @Volatile private var lastRotation = -1
-    private var lastOkTs = 0L
-    private var videoCandidateIdx = -1
-    private var videoCandidateFrames = 0
     private var targetAspect = 0f
 
     private val prefs = context.getSharedPreferences("artrack", Context.MODE_PRIVATE)
     @Volatile private var borderMode = readBorderMode()
     private var renderLoop = false
     private val renderQuad = FloatArray(8)
-    private var lastRenderQuad: FloatArray? = null
-    private var sceneGain = 1f
+    private val sceneGain = FloatArray(MultiVideoGlView.MAX_TARGETS) { 1f }
 
-    private val renderCallback = Choreographer.FrameCallback { frameTimeNs -> onRenderFrame(frameTimeNs) }
+    private val renderCallback = Choreographer.FrameCallback { onRenderFrame(it) }
+
+    private class Slot(val idx: Int, val viewIndex: Int) {
+        var lastSeen = 0L
+        var candidate = 0
+        var aspect = 0f
+        var playing = false
+        var lookupPending = false
+        var lookupSeq = 0
+    }
 
     fun start() {
         refreshBorderMode()
@@ -102,35 +98,42 @@ class ScanModeController(
         engine.start()
     }
 
-    fun attachVideoView(view: VideoGlView) {
-        if (videoView === view) return
-        // 设置页/回前台后 Compose 可能重建 VideoGlView。旧 overlay 不能继续
-        // 往已销毁的旧 TextureView 里解码，否则新视图永远是黑的。
-        stopVideo()
-        view.setDirectMode(false)
-        videoView = view
-        view.showVideo(false)
-        if (videoOverlay == null) {
-            videoOverlay = VideoOverlay().also { it.attach(view) }
-        } else {
-            videoOverlay!!.attach(view)
+    fun attachVideoContainer(view: MultiVideoGlView) {
+        if (container === view) return
+        stopAllVideos()
+        slots.clear()
+        overlays.forEach { it?.stop() }
+        overlays.fill(null)
+        container = view
+        for (i in 0 until MultiVideoGlView.MAX_TARGETS) {
+            val v = view.view(i) ?: continue
+            v.setDirectMode(false)
+            v.showVideo(false)
+            v.setViewSize(v.width.coerceAtLeast(1), v.height.coerceAtLeast(1))
+            overlays[i] = VideoOverlay().also { it.attach(v) }
         }
-        view.addOnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
-            view.setViewSize((r - l).coerceAtLeast(1), (b - t).coerceAtLeast(1))
-            ui.value.quad.takeIf { it.size == 8 }?.let { setVideoQuad(it) }
+        view.post {
+            for (i in 0 until MultiVideoGlView.MAX_TARGETS) {
+                view.view(i)?.let { v ->
+                    v.setViewSize(v.width.coerceAtLeast(1), v.height.coerceAtLeast(1))
+                }
+            }
         }
     }
 
-    /** 宿主退到后台时先收掉视频声音/画面，识别引擎保留，回前台继续。 */
     fun pause() {
         stopRenderLoop()
-        stopVideo()
+        stopAllVideos()
     }
 
     fun resume() {
         refreshBorderMode()
-        videoView?.setDirectMode(false)
-        videoView?.ensureEngine()
+        container?.let { c ->
+            for (i in 0 until MultiVideoGlView.MAX_TARGETS) {
+                c.view(i)?.setDirectMode(false)
+                c.view(i)?.ensureEngine()
+            }
+        }
     }
 
     fun release() {
@@ -138,7 +141,11 @@ class ScanModeController(
         stopRenderLoop()
         channel.setScanTap(null)
         engine.release()
-        stopVideo()
+        stopAllVideos()
+        overlays.forEach { it?.stop() }
+        overlays.fill(null)
+        container = null
+        slots.clear()
         ui.value = ScanUiState(status = "")
     }
 
@@ -153,7 +160,6 @@ class ScanModeController(
             val height = image.height
             val rowStride = plane.rowStride
             val pixelStride = plane.pixelStride
-            // 整行拷贝，旋转/缩放交给引擎；逐像素取样会拖慢相机回调。
             val y = ByteArray(width * height)
             if (pixelStride == 1 && rowStride == width) {
                 buffer.get(y, 0, minOf(buffer.limit(), y.size))
@@ -178,28 +184,23 @@ class ScanModeController(
             frontCamera = info?.lensFacing == CameraCharacteristics.LENS_FACING_FRONT
             val sensor = info?.sensorOrientation ?: 0
             val device = s.deviceRotation
-            val rotation = if (frontCamera) {
-                (sensor + device) % 360
-            } else {
-                (sensor - device + 360) % 360
-            }
-            // 横竖屏切换后旧的位姿坐标系已失效：清掉框/视频，等下一帧重新锁定。
+            val rotation = if (frontCamera) (sensor + device) % 360
+            else (sensor - device + 360) % 360
             if (lastRotation in 0..359 && rotation != lastRotation) {
                 lastRotation = rotation
                 mainHandler.post {
                     if (released) return@post
                     engine.resetPose()
                     stopRenderLoop()
-                    stopVideo()
-                    ui.value = ui.value.copy(
-                        quad = emptyList(),
-                        weakSignal = false,
-                    )
+                    stopAllVideos()
+                    slots.clear()
+                    ui.value = ui.value.copy(quad = emptyList(), weakSignal = false)
                 }
             } else {
                 lastRotation = rotation
             }
-            val ts = if (frame.timestampNs > 0) frame.timestampNs / 1_000_000L else SystemClock.elapsedRealtime()
+            val ts = if (frame.timestampNs > 0) frame.timestampNs / 1_000_000L
+            else SystemClock.elapsedRealtime()
             engine.offer(y, width, height, rotation, ts)
         } catch (t: Throwable) {
             Log.w(TAG, "scan frame copy failed", t)
@@ -208,79 +209,141 @@ class ScanModeController(
         }
     }
 
-    private fun handleResult(result: ScanEngine.ScanResult?) {
+    private fun handleResults(results: List<ScanEngine.ScanResult>) {
         if (released) return
         refreshBorderMode()
-        if (result == null || !result.engineReady) {
-            // 目标库还在编译/为空：不要按「丢失」累计，状态文字由引擎的 onStatus 维护。
-            stopVideo()
-            clearTracked()
-            return
-        }
-        val nowMs = SystemClock.elapsedRealtime()
-        val ok = result.storeIdx >= 0 && result.status > 0 && result.poseValid
-        if (!ok) {
-            // 偶发丢一帧不要把框和视频立刻收掉：保持 260ms，避免识别/视频在
-            // “有→无→有”之间来回跳。保持期内视频继续播，超过 260ms 再收。
-            if (lastOkTs > 0 && nowMs - lastOkTs < HOLD_MS) return
-            // 框最多保持 260ms；视频单独留 2.5s 的“隐藏但不停解码”窗口。
-            // 这样丢帧时画面不会残留，重新命中时也不会从第 0 帧重启造成跳变。
-            val keepVideo = videoIdx >= 0 && lastOkTs > 0 && nowMs - lastOkTs < VIDEO_HOLD_MS
-            if (keepVideo) {
-                videoView?.showVideo(false)
-                videoOverlay?.setMuted(true)
+        val now = SystemClock.elapsedRealtime()
+        val valid = results.filter { it.engineReady && it.storeIdx >= 0 && it.poseValid }
+        val seen = HashSet<Int>()
+        for (r in valid) {
+            seen.add(r.storeIdx)
+            val existing = slots[r.storeIdx]
+            val slot: Slot
+            if (existing != null) {
+                slot = existing
             } else {
-                stopVideo()
+                val free = (0 until MultiVideoGlView.MAX_TARGETS).firstOrNull { i ->
+                    slots.values.none { it.viewIndex == i }
+                } ?: continue
+                slot = Slot(r.storeIdx, free)
+                slots[r.storeIdx] = slot
             }
-            clearTracked()
-            ui.value = ui.value.copy(status = statusText())
-            return
+            slot.lastSeen = now
+            slot.aspect = r.targetAspect
+            slot.candidate++
+            if (!ui.value.borderOnly && slot.candidate >= 2) startVideoIfNeeded(slot)
         }
-        lastOkTs = nowMs
-        val name = engine.targetName(result.storeIdx)
-        targetAspect = result.targetAspect
+        // 没出现在本帧的目标：先隐藏/静音，超过 2.5s 再收掉播放器。
+        slots.values.forEach { slot ->
+            if (!seen.contains(slot.idx) && now - slot.lastSeen > HOLD_MS) {
+                if (now - slot.lastSeen > VIDEO_HOLD_MS) {
+                    stopSlotVideo(slot)
+                } else {
+                    container?.view(slot.viewIndex)?.showVideo(false)
+                    overlays[slot.viewIndex]?.setMuted(true)
+                }
+            }
+        }
+        val active = slots.values.count { now - it.lastSeen <= HOLD_MS }
         ui.value = ui.value.copy(
-            status = "自动识别 · $name",
-            weakSignal = result.weak,
+            status = if (active > 0) "自动识别 · $active 个目标" else statusText(),
+            weakSignal = valid.any { it.weak },
             showBorder = borderMode != 0,
             borderOnly = borderMode == 2,
         )
-        if (targetAspect > 0f) videoView?.setTargetAspect(targetAspect)
-        if (result.storeIdx == videoCandidateIdx) {
-            videoCandidateFrames++
-        } else {
-            videoCandidateIdx = result.storeIdx
-            videoCandidateFrames = 1
+        if (active > 0) startRenderLoop()
+        else {
+            stopRenderLoop()
+            ui.value = ui.value.copy(quad = emptyList())
         }
-        if (!ui.value.borderOnly) {
-            if (videoIdx == result.storeIdx && videoOverlay?.isPlaying == true) {
-                // 短暂丢失时只是隐藏/静音，重新命中直接显示，不重启解码。
-                videoView?.showVideo(true)
-                videoOverlay?.setMuted(false)
-            } else if (videoCandidateFrames >= 4) {
-                // 新目标连续确认后再换视频，偶发误匹配不会把正在播的视频重启。
-                startVideoIfNeeded(result.storeIdx)
-            }
-        }
-        updateVideoGain()
-        // 分析帧里不额外投影：每个 vsync 只调用一次 poseAt，否则半程 slerp
-        // 会在 30Hz 分析帧上多走一步，形成周期性抖动。
-        startRenderLoop()
     }
 
-    /** 设置页可能在本控制器存活期间改边框模式，不能只在构造时读一次。 */
+    private fun startVideoIfNeeded(slot: Slot) {
+        if (ui.value.borderOnly || slot.playing || slot.lookupPending) return
+        val idx = slot.idx
+        val videoFile = engine.videoFile(idx)
+        if (videoFile != null) {
+            val f = File(videoFile)
+            if (f.exists() && f.length() > 0) {
+                playFile(slot, f)
+                return
+            }
+        }
+        val rid = engine.remoteId(idx) ?: return
+        if (!backend.loggedIn()) return
+        val seq = videoSeq.incrementAndGet()
+        slot.lookupSeq = seq
+        slot.lookupPending = true
+        Thread({
+            var name: String? = null
+            try { name = backend.videoNameOf(rid) } catch (t: Throwable) {
+                Log.w(TAG, "video lookup failed", t)
+            }
+            val vn = name
+            mainHandler.post {
+                if (released || seq != slot.lookupSeq || slots[slot.idx] !== slot) return@post
+                slot.lookupPending = false
+                if (vn.isNullOrBlank()) return@post
+                val ext = if (vn.contains('.')) vn.substring(vn.lastIndexOf('.')) else ".mp4"
+                val cache = File(engine.store.videosDir(), "$rid$ext")
+                playStream(slot, backend.absolute("/f/$vn"), cache)
+            }
+        }, "photon-scan-video").start()
+    }
+
+    private fun playFile(slot: Slot, file: File) {
+        val view = container?.view(slot.viewIndex) ?: return
+        val overlay = overlays[slot.viewIndex] ?: return
+        slot.playing = true
+        view.setTargetAspect(slot.aspect)
+        view.showVideo(true)
+        view.ensureEngine()
+        view.reset()
+        overlay.play(context, VideoOverlay.Source.ofFile(file)) { msg ->
+            Log.w(TAG, "video play failed: $msg")
+        }
+    }
+
+    private fun playStream(slot: Slot, url: String, cache: File) {
+        val view = container?.view(slot.viewIndex) ?: return
+        val overlay = overlays[slot.viewIndex] ?: return
+        slot.playing = true
+        view.setTargetAspect(slot.aspect)
+        view.showVideo(true)
+        view.ensureEngine()
+        view.reset()
+        overlay.play(context, VideoOverlay.Source.streaming(url, backend.cookieHeader(), cache)) { msg ->
+            Log.w(TAG, "video stream failed: $msg")
+        }
+    }
+
+    private fun stopSlotVideo(slot: Slot) {
+        slot.playing = false
+        slot.lookupPending = false
+        slot.lookupSeq++
+        overlays[slot.viewIndex]?.stop()
+        container?.view(slot.viewIndex)?.clearQuad()
+        container?.view(slot.viewIndex)?.showVideo(false)
+    }
+
+    private fun stopAllVideos() {
+        slots.values.forEach { stopSlotVideo(it) }
+        overlays.forEach { it?.stop() }
+    }
+
     private fun refreshBorderMode() {
-        val wantBorder = readBorderMode()
-        if (wantBorder != borderMode) {
-            borderMode = wantBorder
-            ui.value = ui.value.copy(
-                showBorder = wantBorder != 0,
-                borderOnly = wantBorder == 2,
-            )
-            if (wantBorder == 2) {
-                videoView?.showVideo(false)
-                videoView?.clearQuad()
-                stopVideo()
+        val want = readBorderMode()
+        if (want != borderMode) {
+            borderMode = want
+            ui.value = ui.value.copy(showBorder = want != 0, borderOnly = want == 2)
+            if (want == 2) {
+                stopAllVideos()
+                container?.let { c ->
+                    for (i in 0 until MultiVideoGlView.MAX_TARGETS) {
+                        c.view(i)?.clearQuad()
+                        c.view(i)?.showVideo(false)
+                    }
+                }
             }
         }
     }
@@ -290,41 +353,52 @@ class ScanModeController(
         return "扫描中 · 库内 ${engine.targetCount()} 个目标"
     }
 
-    private fun publishStatus() {
-        ui.value = ui.value.copy(status = statusText())
+    private fun publishStatus() { ui.value = ui.value.copy(status = statusText()) }
+
+    private fun startRenderLoop() {
+        if (renderLoop || released || !engine.isAnyPoseValid()) return
+        renderLoop = true
+        Choreographer.getInstance().postFrameCallback(renderCallback)
     }
 
-    private fun clearTracked() {
-        lastOkTs = 0L
-        videoCandidateIdx = -1
-        videoCandidateFrames = 0
-        targetAspect = 0f
-        engine.resetPose()
-        stopRenderLoop()
-        ui.value = ui.value.copy(
-            quad = emptyList(),
-            weakSignal = false,
-            showBorder = borderMode != 0,
-            borderOnly = borderMode == 2,
-        )
+    private fun stopRenderLoop() {
+        renderLoop = false
     }
 
-    private fun setVideoQuad(normalized: List<Float>) {
-        val view = videoView ?: return
-        if (view.width <= 0 || view.height <= 0 || normalized.size != 8) return
-        val w = view.width.toFloat()
-        val h = view.height.toFloat()
-        val q = FloatArray(8)
-        for (i in 0 until 4) {
-            q[i * 2] = normalized[i * 2] * w
-            q[i * 2 + 1] = normalized[i * 2 + 1] * h
+    private fun onRenderFrame(frameTimeNs: Long) {
+        if (!renderLoop || released) return
+        val now = SystemClock.elapsedRealtime()
+        var firstQuad: List<Float>? = null
+        var any = false
+        for (slot in slots.values) {
+            if (now - slot.lastSeen > HOLD_MS) continue
+            val view = container?.view(slot.viewIndex) ?: continue
+            if (view.width <= 0 || view.height <= 0) continue
+            if (!engine.project(slot.idx, now, view.width, view.height, frontCamera, renderQuad)) continue
+            any = true
+            if (!isConvexQuad(renderQuad)) continue
+            if (slot.playing) setVideoQuadPx(slot, renderQuad)
+            if (firstQuad == null) {
+                val vw = view.width.toFloat()
+                val vh = view.height.toFloat()
+                val nq = ArrayList<Float>(8)
+                for (i in 0 until 4) {
+                    nq.add((renderQuad[i * 2] / vw).coerceIn(0f, 1f))
+                    nq.add((renderQuad[i * 2 + 1] / vh).coerceIn(0f, 1f))
+                }
+                firstQuad = nq
+            }
         }
-        setVideoQuadPx(q)
+        if (firstQuad != null) ui.value = ui.value.copy(quad = firstQuad)
+        if (any) {
+            Choreographer.getInstance().postFrameCallback(renderCallback)
+        } else {
+            renderLoop = false
+        }
     }
 
-    private fun setVideoQuadPx(px: FloatArray) {
-        val view = videoView ?: return
-        // 视频四角略微外扩，避免解码器/GL 采样边缘漏出底色。
+    private fun setVideoQuadPx(slot: Slot, px: FloatArray) {
+        val view = container?.view(slot.viewIndex) ?: return
         val q = px.copyOf()
         val cx = (q[0] + q[2] + q[4] + q[6]) / 4f
         val cy = (q[1] + q[3] + q[5] + q[7]) / 4f
@@ -333,154 +407,27 @@ class ScanModeController(
             q[i * 2 + 1] = cy + (q[i * 2 + 1] - cy) * 1.02f
         }
         view.setQuad(q)
+        updateVideoGain(slot, view)
     }
 
-    private fun startVideoIfNeeded(idx: Int) {
-        if (idx < 0 || ui.value.borderOnly) return
-        if (idx == videoIdx) {
-            if (videoOverlay?.isPlaying == true) return
-            videoIdx = -1
-        }
-        if (idx == videoLookupIdx) return
-        val videoFile = engine.videoFile(idx)
-        if (videoFile != null) {
-            val f = File(videoFile)
-            if (f.exists() && f.length() > 0) {
-                playFile(idx, f)
-                return
-            }
-        }
-        val rid = engine.remoteId(idx) ?: run {
-            stopVideo()
-            return
-        }
-        if (!backend.loggedIn()) {
-            stopVideo()
-            return
-        }
-        videoLookupIdx = idx
-        val seq = videoSeq.incrementAndGet()
-        Thread({
-            var name: String? = null
-            try {
-                name = backend.videoNameOf(rid)
-            } catch (t: Throwable) {
-                Log.w(TAG, "video lookup failed", t)
-            }
-            val vn = name
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                if (released || seq != videoSeq.get() || videoLookupIdx != idx) return@post
-                videoLookupIdx = -1
-                if (vn.isNullOrBlank()) {
-                    stopVideo()
-                    return@post
-                }
-                val ext = if (vn.contains('.')) vn.substring(vn.lastIndexOf('.')) else ".mp4"
-                val cache = File(engine.store.videosDir(), "$rid$ext")
-                playStream(idx, backend.absolute("/f/$vn"), cache)
-            }
-        }, "photon-scan-video").start()
-    }
-
-    private fun playFile(idx: Int, file: File) {
-        val overlay = videoOverlay ?: return
-        videoIdx = idx
-        videoView?.showVideo(true)
-        videoView?.ensureEngine()
-        videoView?.reset()
-        overlay.play(context, VideoOverlay.Source.ofFile(file)) { msg ->
-            Log.w(TAG, "video play failed: $msg")
-        }
-    }
-
-    private fun playStream(idx: Int, url: String, cache: File) {
-        val overlay = videoOverlay ?: return
-        videoIdx = idx
-        videoView?.showVideo(true)
-        videoView?.ensureEngine()
-        videoView?.reset()
-        overlay.play(
-            context,
-            VideoOverlay.Source.streaming(url, backend.cookieHeader(), cache),
-        ) { msg ->
-            Log.w(TAG, "video stream failed: $msg")
-        }
-    }
-
-    private fun stopVideo() {
-        if (videoIdx != -1 || videoOverlay?.isPlaying == true) {
-            videoIdx = -1
-            videoOverlay?.stop()
-            videoView?.clearQuad()
-            videoView?.showVideo(false)
-        }
-        videoLookupIdx = -1
-    }
-
-    private fun readBorderMode(): Int {
-        val p = context.getSharedPreferences("artrack", Context.MODE_PRIVATE)
-        return if (p.contains("border_mode")) {
-            p.getInt("border_mode", 0)
-        } else {
-            if (p.getBoolean("border_with_video", false)) 1 else 0
-        }
-    }
-
-    private fun startRenderLoop() {
-        if (renderLoop || released || !engine.isPoseValid()) return
-        renderLoop = true
-        Choreographer.getInstance().postFrameCallback(renderCallback)
-    }
-
-    private fun stopRenderLoop() {
-        renderLoop = false
-        lastRenderQuad = null
-    }
-
-    /**
-     * 每个 vsync 把分析帧缓存下来的 6DoF 位姿按显示时刻外推一次，投影成取景器四角。
-     * 追踪框与叠加视频共用这一组四角；不做任何四边形平滑。
-     */
-    private fun onRenderFrame(frameTimeNs: Long) {
-        if (!renderLoop || released) return
-        val nowMs = SystemClock.elapsedRealtime()
-        if (lastOkTs <= 0 || nowMs - lastOkTs > HOLD_MS) {
-            stopRenderLoop()
-            return
-        }
-        val view = videoView
-        if (view == null || view.width <= 0 || view.height <= 0) {
-            stopRenderLoop()
-            return
-        }
-        if (!engine.project(nowMs, view.width, view.height, frontCamera, renderQuad)) {
-            stopRenderLoop()
-            return
-        }
-        if (isConvexQuad(renderQuad) && movedEnough(renderQuad, lastRenderQuad)) {
-            lastRenderQuad = renderQuad.clone()
-            val vw = view.width.toFloat()
-            val vh = view.height.toFloat()
-            val nq = ArrayList<Float>(8)
-            for (i in 0 until 4) {
-                nq.add((renderQuad[i * 2] / vw).coerceIn(0f, 1f))
-                nq.add((renderQuad[i * 2 + 1] / vh).coerceIn(0f, 1f))
-            }
-            ui.value = ui.value.copy(quad = nq)
-            if (videoPlaying()) setVideoQuadPx(renderQuad)
-        }
-        Choreographer.getInstance().postFrameCallback(renderCallback)
+    private fun updateVideoGain(slot: Slot, view: VideoGlView) {
+        if (!slot.playing) return
+        val luma = engine.sceneLuma
+        if (luma <= 1f) return
+        val target = 118f
+        val raw = (luma / target).coerceIn(0.35f, 1f)
+        val g = 1f - (1f - raw) / 3f
+        val i = slot.viewIndex
+        sceneGain[i] += (g - sceneGain[i]) * 0.06f
+        view.setBrightness(sceneGain[i])
     }
 
     private fun isConvexQuad(q: FloatArray): Boolean {
         var sign = 0
         for (i in 0 until 4) {
-            val x0 = q[i * 2]
-            val y0 = q[i * 2 + 1]
-            val x1 = q[((i + 1) % 4) * 2]
-            val y1 = q[((i + 1) % 4) * 2 + 1]
-            val x2 = q[((i + 2) % 4) * 2]
-            val y2 = q[((i + 2) % 4) * 2 + 1]
+            val x0 = q[i * 2]; val y0 = q[i * 2 + 1]
+            val x1 = q[((i + 1) % 4) * 2]; val y1 = q[((i + 1) % 4) * 2 + 1]
+            val x2 = q[((i + 2) % 4) * 2]; val y2 = q[((i + 2) % 4) * 2 + 1]
             val cross = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1)
             val s = if (cross > 0) 1 else -1
             if (sign == 0) sign = s else if (s != sign) return false
@@ -488,33 +435,13 @@ class ScanModeController(
         return true
     }
 
-    private fun movedEnough(q: FloatArray, last: FloatArray?): Boolean {
-        if (last == null) return true
-        for (i in 0 until 8) {
-            if (abs(q[i] - last[i]) > 0.3f) return true
-        }
-        return false
-    }
-
-    private fun updateVideoGain() {
-        val view = videoView ?: return
-        if (!videoPlaying()) return
-        val luma = engine.sceneLuma
-        if (luma <= 1f) return
-        val target = 118f
-        val raw = (luma / target).coerceIn(0.35f, 1f)
-        val g = 1f - (1f - raw) / 3f
-        sceneGain += (g - sceneGain) * 0.06f
-        view.setBrightness(sceneGain)
-    }
-
-    private fun videoPlaying(): Boolean {
-        return videoIdx >= 0 && videoOverlay?.isPlaying == true
+    private fun readBorderMode(): Int {
+        if (prefs.contains("border_mode")) return prefs.getInt("border_mode", 0)
+        return if (prefs.getBoolean("border_with_video", false)) 1 else 0
     }
 
     companion object {
         private const val TAG = "PhotonScanMode"
-        /** 偶发丢帧保持时长：与旧 AR 客户端一致，避免框/视频闪烁。 */
         private const val HOLD_MS = 260L
         private const val VIDEO_HOLD_MS = 2_500L
     }

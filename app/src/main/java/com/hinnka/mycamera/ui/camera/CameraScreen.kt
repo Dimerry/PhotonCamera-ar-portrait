@@ -1672,7 +1672,7 @@ fun CameraScreen(
                         // 叠加视频优先，识别框和状态画在最上层。
                         AndroidView(
                             factory = { ctx ->
-                                com.dimerry.artrack.VideoGlView(ctx).also {
+                                com.dimerry.artrack.MultiVideoGlView(ctx).also {
                                     viewModel.attachScanVideoView(it)
                                 }
                             },

@@ -31,8 +31,8 @@ final class TracearScanner {
     private static final int FRAME_MAX_SIDE = 640;
     /** 丢失后每帧最多尝试几个目标（TraceAR 多目标检测预算）。 */
     private static final int MAX_PER_FRAME = 4;
-    /** 同时只跟踪一个目标：和产品「一张照片播放一段视频」的语义一致。 */
-    private static final int MAX_TRACKED = 1;
+    /** 同时跟踪的目标数上限；UI 侧最多给 6 个叠加层。 */
+    private static final int MAX_TRACKED = 6;
     /**
      * 标记的物理宽度（协议单位）。位姿渲染按「1 = 标记宽」投影：
      * TracearPose 的对象坐标固定用 [-0.5, 0.5]，这里必须与它保持一致。
@@ -316,7 +316,7 @@ final class TracearScanner {
      * 逐帧检测/跟踪。调用方传入紧凑的 Y 平面（stride 等于 width）。
      * 引擎未就绪时返回 engineReady=false 的结果（调用方不要当丢失）。
      */
-    ScanResult scanY(byte[] y, int width, int height, int rotation, long tsMs) {
+    java.util.List<ScanResult> scanY(byte[] y, int width, int height, int rotation, long tsMs) {
         final int w = width;
         final int h = height;
         if (!isReady()) {
@@ -326,9 +326,9 @@ final class TracearScanner {
             sr.rotation = ((rotation % 360) + 360) % 360;
             sr.tsMs = tsMs;
             sr.total = store.size();
-            return sr;
+            return java.util.Collections.singletonList(sr);
         }
-        if (y == null || w <= 0 || h <= 0 || y.length < w * h) return null;
+        if (y == null || w <= 0 || h <= 0 || y.length < w * h) return java.util.Collections.emptyList();
 
         long t0 = System.nanoTime();
         int rot = ((rotation % 360) + 360) % 360;
@@ -347,15 +347,15 @@ final class TracearScanner {
                     sr.rawH = h;
                     sr.rotation = rot;
                     sr.tsMs = tsMs;
-                    return sr;
+                    return java.util.Collections.singletonList(sr);
                 }
                 long nativeStart = System.nanoTime();
                 // 旋转+缩放都在 Rust 里一遍完成；输入是紧凑 Y 平面，stride = width。
                 double[] raw = TracearNative.nativeProcessY(
                         handle, y, w, w, h, ow, oh, rot, tsMs);
                 long nativeNs = System.nanoTime() - nativeStart;
-                if (raw == null) return null;
-                return toResult(raw, ow, oh, w, h, rot, tsMs, prepNs - t0, nativeNs);
+                if (raw == null) return java.util.Collections.emptyList();
+                return toResults(raw, ow, oh, w, h, rot, tsMs, (prepNs - t0) / 1e6f, nativeNs / 1e6f);
             }
         } catch (Throwable t) {
             Log.e(TAG, "process frame failed", t);
@@ -364,69 +364,58 @@ final class TracearScanner {
         }
     }
 
-    private ScanResult toResult(double[] raw, int frameW, int frameH,
-                                int rawW, int rawH, int rotation,
-                                long tsMs, long prepNs, long nativeNs) {
-        ScanResult sr = new ScanResult();
-        sr.engineReady = true;
-        sr.frameW = frameW;
-        sr.frameH = frameH;
-        sr.rawW = rawW;
-        sr.rawH = rawH;
-        sr.rotation = rotation;
-        sr.tsMs = tsMs;
-        sr.total = store.size();
-        sr.stats.prepMs = prepNs / 1e6f;
-        sr.stats.nativeMs = nativeNs / 1e6f;
-
+    private java.util.List<ScanResult> toResults(double[] raw, int frameW, int frameH,
+                                                int rawW, int rawH, int rotation,
+                                                long tsMs, float prepMs, float nativeMs) {
         int count = raw.length / TracearNative.RESULT_STRIDE;
-        sr.scanned = count;
-        int best = -1;
-        double bestScore = -1;
-        for (int i = 0; i < count; i++) {
+        if (count <= 0) return java.util.Collections.emptyList();
+        java.util.List<ScanResult> out = new java.util.ArrayList<>(Math.min(count, MAX_TRACKED));
+        for (int i = 0; i < count && out.size() < MAX_TRACKED; i++) {
             int base = i * TracearNative.RESULT_STRIDE;
             int status = (int) raw[base];
             if (status <= 0) continue;
-            double score = status * 1e9 + raw[base + 12] * 1e6 + raw[base + 10];
-            if (score > bestScore) {
-                bestScore = score;
-                best = i;
-            }
+            if (i >= markerWidths.length || i >= storeIndices.length) continue;
+            ScanResult sr = new ScanResult();
+            sr.engineReady = true;
+            sr.frameW = frameW;
+            sr.frameH = frameH;
+            sr.rawW = rawW;
+            sr.rawH = rawH;
+            sr.rotation = rotation;
+            sr.tsMs = tsMs;
+            sr.total = store.size();
+            sr.stats.prepMs = prepMs;
+            sr.stats.nativeMs = nativeMs;
+            int mw = markerWidths[i];
+            int mh = markerHeights[i];
+            double[] H = new double[9];
+            System.arraycopy(raw, base + 1, H, 0, 9);
+            System.arraycopy(projectCorners(H, mw, mh), 0, sr.result.corners, 0, 8);
+            sr.status = status;
+            sr.tracked = status == 2;
+            sr.quality = (float) raw[base + 12];
+            sr.result.ok = true;
+            sr.result.inliers = (int) raw[base + 10];
+            sr.result.matches = (int) raw[base + 11];
+            sr.result.goodMatches = sr.result.inliers;
+            sr.result.ncc = (float) raw[base + 12];
+            sr.storeIdx = storeIndices[i];
+            sr.targetW = mw;
+            sr.targetH = mh;
+            sr.targetAspect = mh > 0 ? mw / (float) mh : 0f;
+            sr.poseValid = raw[base + 13] != 0.0;
+            System.arraycopy(raw, base + 14, sr.poseQ, 0, 4);
+            System.arraycopy(raw, base + 18, sr.poseT, 0, 3);
+            System.arraycopy(raw, base + 21, sr.velocity, 0, 3);
+            System.arraycopy(raw, base + 24, sr.angularVelocity, 0, 3);
+            sr.posLagS = raw[base + 27];
+            sr.rotLagS = raw[base + 28];
+            System.arraycopy(raw, base + 29, sr.rawQ, 0, 4);
+            System.arraycopy(raw, base + 33, sr.rawT, 0, 3);
+            sr.focalRatio = raw[base + 36];
+            out.add(sr);
         }
-        if (best < 0) return sr;
-        if (best >= markerWidths.length || best >= storeIndices.length) return sr;
-
-        int base = best * TracearNative.RESULT_STRIDE;
-        int status = (int) raw[base];
-        int mw = markerWidths[best];
-        int mh = markerHeights[best];
-        double[] H = new double[9];
-        System.arraycopy(raw, base + 1, H, 0, 9);
-        System.arraycopy(projectCorners(H, mw, mh), 0, sr.result.corners, 0, 8);
-
-        sr.status = status;
-        sr.tracked = status == 2;
-        sr.quality = (float) raw[base + 12];
-        sr.result.ok = true;
-        sr.result.inliers = (int) raw[base + 10];
-        sr.result.matches = (int) raw[base + 11];
-        sr.result.goodMatches = sr.result.inliers;
-        sr.result.ncc = (float) raw[base + 12];
-        sr.storeIdx = storeIndices[best];
-        sr.targetW = mw;
-        sr.targetH = mh;
-        sr.targetAspect = mh > 0 ? mw / (float) mh : 0f;
-        sr.poseValid = raw[base + 13] != 0.0;
-        System.arraycopy(raw, base + 14, sr.poseQ, 0, 4);
-        System.arraycopy(raw, base + 18, sr.poseT, 0, 3);
-        System.arraycopy(raw, base + 21, sr.velocity, 0, 3);
-        System.arraycopy(raw, base + 24, sr.angularVelocity, 0, 3);
-        sr.posLagS = raw[base + 27];
-        sr.rotLagS = raw[base + 28];
-        System.arraycopy(raw, base + 29, sr.rawQ, 0, 4);
-        System.arraycopy(raw, base + 33, sr.rawT, 0, 3);
-        sr.focalRatio = raw[base + 36];
-        return sr;
+        return out;
     }
 
     private static float[] projectCorners(double[] h, int mw, int mh) {

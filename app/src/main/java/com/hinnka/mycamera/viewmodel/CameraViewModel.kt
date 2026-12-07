@@ -772,8 +772,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun attachScanVideoView(view: com.dimerry.artrack.VideoGlView) {
-        scanModeController?.attachVideoView(view)
+    fun attachScanVideoView(view: com.dimerry.artrack.MultiVideoGlView) {
+        scanModeController?.attachVideoContainer(view)
     }
 
     fun pauseScanPlayback() {

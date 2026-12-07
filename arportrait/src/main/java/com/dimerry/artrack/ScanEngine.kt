@@ -21,7 +21,7 @@ class ScanEngine(
     interface Listener {
         fun onReady()
         fun onStatus(text: String)
-        fun onResult(result: ScanResult?)
+        fun onResults(results: List<ScanResult>)
     }
 
     /** 供 UI 消费的一帧结果；位姿细节留在引擎内部，渲染通过 [project] 取四角。 */
@@ -49,7 +49,9 @@ class ScanEngine(
     private val queue = ArrayBlockingQueue<Frame>(1)
     private val poseLock = Any()
     private val scanner = TracearScanner(store)
-    private val pose = TracearPose()
+    /** 每个目标一份 pose；key = TargetStore 下标。 */
+    private val poses = HashMap<Int, TracearPose>()
+    private val poseSeen = HashMap<Int, Long>()
 
     /** 最新分析帧的平均亮度，视频叠加层用它做曝光匹配。 */
     @Volatile var sceneLuma: Float = 0f
@@ -81,19 +83,33 @@ class ScanEngine(
 
     fun remoteId(idx: Int): String? = try { store.remoteId(idx) } catch (_: Throwable) { null }
 
-    fun isPoseValid(): Boolean = synchronized(poseLock) { pose.isValid() }
+    fun isPoseValid(idx: Int): Boolean = synchronized(poseLock) {
+        val p = poses[idx] ?: return false
+        val seen = poseSeen[idx] ?: 0L
+        p.isValid() && SystemClock.elapsedRealtime() - seen < 3_000L
+    }
+
+    fun isAnyPoseValid(): Boolean = synchronized(poseLock) {
+        val now = SystemClock.elapsedRealtime()
+        poses.any { (idx, p) -> p.isValid() && now - (poseSeen[idx] ?: 0L) < 3_000L }
+    }
 
     fun resetPose() {
-        synchronized(poseLock) { pose.reset() }
+        synchronized(poseLock) {
+            poses.values.forEach { it.reset() }
+            poses.clear()
+            poseSeen.clear()
+        }
     }
 
     /**
      * 把当前 6DoF 位姿按显示时刻外推，再投影成 View 坐标四角（TL,TR,BR,BL）。
      * 每个 vsync 只调用一次，和 ar-portrait 的 `poseAt` 语义一致。
      */
-    fun project(nowMs: Long, viewW: Int, viewH: Int, mirror: Boolean, out: FloatArray): Boolean {
+    fun project(idx: Int, nowMs: Long, viewW: Int, viewH: Int, mirror: Boolean, out: FloatArray): Boolean {
         if (out.size < 8) return false
         synchronized(poseLock) {
+            val pose = poses[idx] ?: return false
             if (!pose.isValid()) return false
             val fw = pose.frameW()
             val fh = pose.frameH()
@@ -116,7 +132,11 @@ class ScanEngine(
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
-        synchronized(poseLock) { pose.reset() }
+        synchronized(poseLock) {
+            poses.values.forEach { it.reset() }
+            poses.clear()
+            poseSeen.clear()
+        }
         if (worker.isAlive) {
             // 分析线程还卡在 native 里时不要销毁句柄，宁可泄漏到进程结束也不要 use-after-free。
             Log.w(TAG, "worker still alive; skip tracear release")
@@ -165,25 +185,37 @@ class ScanEngine(
         // 交付时刻取分析帧开始处理时刻，与 ar-portrait 的 msg.timestamp 语义一致；
         // TracearPose 以它为时间节点做速度 EMA 与渲染期外推。
         val poseMs = SystemClock.elapsedRealtime()
-        val sr = scanner.scanY(frame.y, frame.width, frame.height, frame.rotation, frame.tsMs)
-        if (sr == null) {
-            listener.onResult(null)
+        val results = scanner.scanY(frame.y, frame.width, frame.height, frame.rotation, frame.tsMs)
+        if (results.isEmpty()) {
+            listener.onResults(emptyList())
             return
         }
-        if (sr.engineReady) {
-            sr.poseMs = poseMs
-            synchronized(poseLock) { pose.update(sr) }
+        val now = SystemClock.elapsedRealtime()
+        val current = ArrayList<ScanResult>(results.size)
+        synchronized(poseLock) {
+            for (sr in results) {
+                if (!sr.engineReady || sr.storeIdx < 0) continue
+                sr.poseMs = poseMs
+                if (sr.poseValid) {
+                    val p = poses.getOrPut(sr.storeIdx) { TracearPose() }
+                    p.update(sr)
+                    poseSeen[sr.storeIdx] = now
+                }
+                current.add(
+                    ScanResult(
+                        storeIdx = sr.storeIdx,
+                        status = sr.status,
+                        weak = sr.quality < WEAK_QUALITY,
+                        targetAspect = sr.targetAspect,
+                        engineReady = sr.engineReady,
+                        poseValid = sr.poseValid,
+                    ),
+                )
+            }
+            val stale = poseSeen.entries.filter { now - it.value > 3_000L }.map { it.key }
+            for (idx in stale) { poseSeen.remove(idx); poses.remove(idx)?.reset() }
         }
-        listener.onResult(
-            ScanResult(
-                storeIdx = sr.storeIdx,
-                status = sr.status,
-                weak = sr.quality < WEAK_QUALITY,
-                targetAspect = sr.targetAspect,
-                engineReady = sr.engineReady,
-                poseValid = sr.poseValid,
-            ),
-        )
+        listener.onResults(current)
     }
 
     private fun buildLibrary() {
