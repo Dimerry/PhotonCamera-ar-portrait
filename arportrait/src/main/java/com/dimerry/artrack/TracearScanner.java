@@ -29,8 +29,8 @@ final class TracearScanner {
     static final int MARKER_MAX_SIDE = 640;
     /** 运行时输出帧长边；和原 hi 帧 960 对齐，叠加坐标精度不变。 */
     private static final int FRAME_MAX_SIDE = 640;
-    /** 丢失后每帧最多尝试几个目标（TraceAR 多目标检测预算）。 */
-    private static final int MAX_PER_FRAME = detectionBudget();
+    /** 自适应检测预算的初始值；运行中按锁定数和帧耗时调整。 */
+    private static final int DEFAULT_PER_FRAME = 8;
     /** 同时跟踪的目标数上限；UI 侧最多给 6 个叠加层。 */
     private static final int MAX_TRACKED = 6;
     /**
@@ -99,6 +99,11 @@ final class TracearScanner {
     private final Object lock = new Object();
 
     private long handle;
+    private int adaptiveBudget = DEFAULT_PER_FRAME;
+    private int adaptiveApplied = -1;
+    private int adaptiveLocked = 0;
+    private int adaptiveMisses = 0;
+    private float adaptiveAvgMs = 0f;
     private int[] storeIndices = new int[0];
     private int[] markerWidths = new int[0];
     private int[] markerHeights = new int[0];
@@ -109,27 +114,6 @@ final class TracearScanner {
     private volatile boolean released;
     private volatile int buildDone;
     private volatile int buildTotal;
-
-    /**
-     * 检测预算按 SoC 分档：8 Gen 3 用 6，8 Elite/8 Elite Gen 5 用 8，
-     * 其余机型保守 4。640px 分析流下这是帧率与整库轮转的折中。
-     */
-    private static int detectionBudget() {
-        String soc = "";
-        try {
-            if (android.os.Build.VERSION.SDK_INT >= 31) {
-                soc = android.os.Build.SOC_MODEL == null ? "" : android.os.Build.SOC_MODEL;
-            }
-            if (soc.isEmpty()) {
-                soc = android.os.Build.HARDWARE == null ? "" : android.os.Build.HARDWARE;
-            }
-        } catch (Throwable ignore) {
-        }
-        String s = soc.toLowerCase(java.util.Locale.US);
-        if (s.contains("sm8650") || s.contains("8 gen 3")) return 6;
-        if (s.contains("sm8750") || s.contains("sm8850") || s.contains("elite")) return 8;
-        return 4;
-    }
 
     TracearScanner(TargetStore store) {
         this.store = store;
@@ -202,7 +186,11 @@ final class TracearScanner {
             newHandle = TracearNative.nativeCreate();
             if (newHandle == 0) throw new IllegalStateException("nativeCreate returned 0");
             TracearNative.nativeSetMaxTracked(newHandle, MAX_TRACKED);
-            TracearNative.nativeSetMaxPerFrame(newHandle, MAX_PER_FRAME);
+            TracearNative.nativeSetMaxPerFrame(newHandle, DEFAULT_PER_FRAME);
+            adaptiveApplied = DEFAULT_PER_FRAME;
+            adaptiveLocked = 0;
+            adaptiveMisses = 0;
+            adaptiveAvgMs = 0f;
 
             int compiled = 0;
             for (int i = 0; i < n && !released; i++) {
@@ -337,6 +325,45 @@ final class TracearScanner {
      * 逐帧检测/跟踪。调用方传入紧凑的 Y 平面（stride 等于 width）。
      * 引擎未就绪时返回 engineReady=false 的结果（调用方不要当丢失）。
      */
+    /**
+     * 自适应检测预算：
+     * - 未锁定：8，快速扫库；
+     * - 已锁定 1~5：6，留 CPU 给跟踪/解码；
+     * - 已锁定 6：0，由 core 停止检测；
+     * - 刚丢锁：8，优先重新捕获；
+     * - 单帧耗时超过 40ms：降到 4，先保帧率（也作为温控退让）。
+     */
+    private void applyAdaptiveBudget() {
+        int target;
+        if (adaptiveLocked >= MAX_TRACKED) target = 0;
+        else if (adaptiveLocked > 0) target = 6;
+        else target = 8;
+        if (adaptiveMisses > 0 && adaptiveMisses < 45) target = 8;
+        if (adaptiveAvgMs > 40f) target = 4;
+        target = Math.max(0, Math.min(8, target));
+        if (target != adaptiveApplied && handle != 0) {
+            try {
+                TracearNative.nativeSetMaxPerFrame(handle, target);
+                adaptiveApplied = target;
+            } catch (Throwable t) {
+                Log.w(TAG, "set adaptive budget failed", t);
+            }
+        }
+    }
+
+    private void observeAdaptive(java.util.List<ScanResult> out, float nativeMs) {
+        int locked = out == null ? 0 : Math.min(out.size(), MAX_TRACKED);
+        if (locked == 0) {
+            if (adaptiveLocked > 0) adaptiveMisses++;
+            else adaptiveMisses = 0;
+        } else {
+            adaptiveLocked = locked;
+            adaptiveMisses = 0;
+        }
+        adaptiveAvgMs = adaptiveAvgMs <= 0f ? nativeMs
+                : adaptiveAvgMs * 0.8f + nativeMs * 0.2f;
+    }
+
     java.util.List<ScanResult> scanY(byte[] y, int width, int height, int rotation, long tsMs) {
         final int w = width;
         final int h = height;
@@ -370,13 +397,20 @@ final class TracearScanner {
                     sr.tsMs = tsMs;
                     return java.util.Collections.singletonList(sr);
                 }
+                applyAdaptiveBudget();
                 long nativeStart = System.nanoTime();
                 // 旋转+缩放都在 Rust 里一遍完成；输入是紧凑 Y 平面，stride = width。
                 double[] raw = TracearNative.nativeProcessY(
                         handle, y, w, w, h, ow, oh, rot, tsMs);
                 long nativeNs = System.nanoTime() - nativeStart;
-                if (raw == null) return java.util.Collections.emptyList();
-                return toResults(raw, ow, oh, w, h, rot, tsMs, (prepNs - t0) / 1e6f, nativeNs / 1e6f);
+                if (raw == null) {
+                    observeAdaptive(java.util.Collections.emptyList(), nativeNs / 1e6f);
+                    return java.util.Collections.emptyList();
+                }
+                java.util.List<ScanResult> out = toResults(
+                        raw, ow, oh, w, h, rot, tsMs, (prepNs - t0) / 1e6f, nativeNs / 1e6f);
+                observeAdaptive(out, nativeNs / 1e6f);
+                return out;
             }
         } catch (Throwable t) {
             Log.e(TAG, "process frame failed", t);

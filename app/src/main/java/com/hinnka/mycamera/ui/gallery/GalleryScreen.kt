@@ -280,29 +280,27 @@ fun GalleryScreen(
     var cloudSortDesc by rememberSaveable { mutableStateOf(true) }
     val isCloudSelectionMode = selectedTab == GalleryTab.AR && cloudSelected.isNotEmpty()
 
-    fun sortCloud(list: List<com.dimerry.artrack.Backend.RemoteItem>): List<com.dimerry.artrack.Backend.RemoteItem> {
+    fun sortCloud(
+        list: List<com.dimerry.artrack.Backend.RemoteItem>,
+        taken: Boolean = cloudSortTaken,
+        desc: Boolean = cloudSortDesc,
+    ): List<com.dimerry.artrack.Backend.RemoteItem> {
         val cmp = compareBy<com.dimerry.artrack.Backend.RemoteItem> {
-            val key = if (cloudSortTaken) {
+            val key = if (taken) {
                 it.takenAt?.takeIf { v -> v.isNotEmpty() } ?: it.createdAt
             } else {
                 it.createdAt
             }
             key ?: ""
         }.thenBy { it.createdAt ?: "" }
-        return if (cloudSortDesc) list.sortedWith(cmp.reversed()) else list.sortedWith(cmp)
+        return if (desc) list.sortedWith(cmp.reversed()) else list.sortedWith(cmp)
     }
 
-    fun cycleCloudSort() {
-        when {
-            cloudSortTaken && cloudSortDesc -> cloudSortDesc = false
-            cloudSortTaken && !cloudSortDesc -> { cloudSortTaken = false; cloudSortDesc = true }
-            !cloudSortTaken && cloudSortDesc -> cloudSortDesc = false
-            else -> { cloudSortTaken = true; cloudSortDesc = true }
-        }
-        cloudItems = sortCloud(cloudItems)
+    fun setCloudSort(taken: Boolean, desc: Boolean) {
+        cloudSortTaken = taken
+        cloudSortDesc = desc
+        cloudItems = sortCloud(cloudItems, taken, desc)
     }
-
-    fun cloudSortLabel(): String = (if (cloudSortTaken) "拍" else "加") + if (cloudSortDesc) "↓" else "↑"
 
     fun refreshCloud(showLoading: Boolean = true) {
         cloudLoggedIn = cloudBackend.loggedIn()
@@ -619,14 +617,11 @@ fun GalleryScreen(
                                         IconButton(onClick = { cloudPrintMode = "sheet" }, enabled = cloudSelected.size >= 2) {
                                             Icon(imageVector = AppIcons.Collage, contentDescription = "拼版打印", tint = Color.White)
                                         }
-                                        IconButton(onClick = { cycleCloudSort() }) {
-                                            Text(
-                                                text = cloudSortLabel(),
-                                                color = Color.White,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
+                                        CloudSortControl(
+                                            taken = cloudSortTaken,
+                                            desc = cloudSortDesc,
+                                            onChanged = { taken, desc -> setCloudSort(taken, desc) },
+                                        )
                                         IconButton(onClick = { showCloudDeleteDialog = true }) {
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
@@ -637,14 +632,11 @@ fun GalleryScreen(
                                     }
 
                                     tab == GalleryTab.AR -> {
-                                        IconButton(onClick = { cycleCloudSort() }) {
-                                            Text(
-                                                text = cloudSortLabel(),
-                                                color = Color.White,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
+                                        CloudSortControl(
+                                            taken = cloudSortTaken,
+                                            desc = cloudSortDesc,
+                                            onChanged = { taken, desc -> setCloudSort(taken, desc) },
+                                        )
                                         IconButton(onClick = {
                                             context.startActivity(
                                                 android.content.Intent(context, com.dimerry.artrack.TrashActivity::class.java)
@@ -2202,5 +2194,60 @@ private fun MediaData.galleryAspectRatio(isLandscape: Boolean): Float {
         }
     } else {
         1f
+    }
+}
+
+
+@Composable
+private fun CloudSortControl(
+    taken: Boolean,
+    desc: Boolean,
+    onChanged: (Boolean, Boolean) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    val blue = Color(0xFF2F80ED)
+    val inactive = Color(0xFF9AA0A6)
+    Box {
+        IconButton(onClick = { open = true }) {
+            Text("⇅", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            listOf(true to "拍摄时间", false to "添加时间").forEach { (modeTaken, label) ->
+                val active = taken == modeTaken
+                DropdownMenuItem(
+                    onClick = {
+                        onChanged(modeTaken, if (active) desc else true)
+                        open = false
+                    },
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, modifier = Modifier.weight(1f), fontSize = 14.sp)
+                            Text(
+                                "↑",
+                                color = if (active && !desc) blue else inactive,
+                                fontSize = 20.sp,
+                                modifier = Modifier
+                                    .clickable {
+                                        onChanged(modeTaken, false)
+                                        open = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                            Text(
+                                "↓",
+                                color = if (active && desc) blue else inactive,
+                                fontSize = 20.sp,
+                                modifier = Modifier
+                                    .clickable {
+                                        onChanged(modeTaken, true)
+                                        open = false
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
+                    },
+                )
+            }
+        }
     }
 }
