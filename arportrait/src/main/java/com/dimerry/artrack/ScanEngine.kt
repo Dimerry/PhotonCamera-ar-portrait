@@ -40,6 +40,11 @@ class ScanEngine(
         val depth: Float = 0f,
         /** 当前焦距估计 f / 帧长边。 */
         val focalRatio: Float = 0f,
+        /** 分析帧尺寸（H 四边形所在坐标系）。 */
+        val frameW: Int = 0,
+        val frameH: Int = 0,
+        /** H 直接投影的标记四角（分析帧坐标，TL,TR,BR,BL）。 */
+        val hCorners: FloatArray? = null,
     )
 
     private data class Frame(
@@ -222,6 +227,9 @@ class ScanEngine(
                         quality = sr.quality,
                         depth = if (sr.poseValid) sr.poseT[2].toFloat() else 0f,
                         focalRatio = sr.focalRatio.toFloat(),
+                        frameW = sr.frameW,
+                        frameH = sr.frameH,
+                        hCorners = sr.result.corners.copyOf(),
                     ),
                 )
             }

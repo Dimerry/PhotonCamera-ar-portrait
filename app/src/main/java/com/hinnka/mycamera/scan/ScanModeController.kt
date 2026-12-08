@@ -126,6 +126,10 @@ class ScanModeController(
         var quality = 0f
         var depth = 0f
         var focal = 0f
+        /** H 直接投影所需的分析帧尺寸与四角（帧坐标）。 */
+        var frameW = 0
+        var frameH = 0
+        var hCorners: FloatArray? = null
     }
 
     private class Pending(var hits: Int, var lastSeen: Long, var aspect: Float, var status: Int)
@@ -425,6 +429,9 @@ class ScanModeController(
                 slot.quality = r.quality
                 slot.depth = r.depth
                 slot.focal = r.focalRatio
+                slot.frameW = r.frameW
+                slot.frameH = r.frameH
+                slot.hCorners = r.hCorners
                 slot.candidate++
                 if (!ui.value.borderOnly) {
                     if (slot.playing) {
@@ -688,7 +695,7 @@ class ScanModeController(
                     }
                 }
             }
-            logQuadJump(slot, measured, predicted, accepted, now)
+            logQuadJump(slot, measured, predicted, accepted, now, view.width, view.height)
             slot.lastQuad = accepted.copyOf()
             slot.lastArea = QuadMath.area(accepted)
             // 视频四边形只跟 Tracked 位姿走；Detected 帧只用于建槽和画追踪框。
@@ -742,6 +749,8 @@ class ScanModeController(
         predicted: FloatArray?,
         accepted: FloatArray,
         now: Long,
+        viewW: Int,
+        viewH: Int,
     ) {
         val prev = slot.lastQuad ?: return
         if (now - jumpLogAt[slot.viewIndex] < 800L) return
@@ -752,13 +761,47 @@ class ScanModeController(
         val err = QuadMath.meanCornerError(accepted, prev)
         if (err <= diag * 0.05f) return
         jumpLogAt[slot.viewIndex] = now
+        // H 直接投影 vs pose 投影：两者一致说明 H 本身在跳；
+        // H 稳而 pose 跳，说明问题在位姿分解/滤波/外推。
+        val hq = hQuadToView(slot, viewW, viewH)
+        val hScale = if (hq != null) {
+            Math.sqrt(
+                (QuadMath.area(hq) / QuadMath.area(measured).coerceAtLeast(1f)).toDouble()
+            ).toFloat()
+        } else 0f
+        val hErr = if (hq != null) QuadMath.meanCornerError(hq, measured) else 0f
         Trace.log(
             "ScanJump",
             "idx=${slot.idx} vi=${slot.viewIndex} st=${slot.status} q=${fmt(slot.quality)}" +
                 " z=${fmt(slot.depth)} f=${fmt(slot.focal)} err=${fmt(err)} diag=${fmt(diag)}" +
+                " hScale=${fmt(hScale)} hErr=${fmt(hErr)}" +
                 " pred=${predicted?.let(::quadText) ?: "-"}" +
-                " meas=${quadText(measured)} prev=${quadText(prev)} acc=${quadText(accepted)}",
+                " meas=${quadText(measured)} prev=${quadText(prev)} acc=${quadText(accepted)}" +
+                " hq=${hq?.let(::quadText) ?: "-"}",
         )
+    }
+
+    /**
+     * 把 H 直接投影的四角从分析帧坐标换到 View 坐标，和 engine.project
+     * 使用同一套 cover 变换（含前置摄像头镜像），便于与 pose 四边形对比。
+     */
+    private fun hQuadToView(slot: Slot, viewW: Int, viewH: Int): FloatArray? {
+        val src = slot.hCorners ?: return null
+        val fw = slot.frameW
+        val fh = slot.frameH
+        if (fw <= 0 || fh <= 0 || viewW <= 0 || viewH <= 0) return null
+        val scale = maxOf(viewW.toFloat() / fw, viewH.toFloat() / fh)
+        val dx = (viewW - fw * scale) / 2f
+        val dy = (viewH - fh * scale) / 2f
+        val out = FloatArray(8)
+        for (i in 0 until 4) {
+            var u = src[i * 2]
+            val v = src[i * 2 + 1]
+            if (frontCamera) u = fw - u
+            out[i * 2] = u * scale + dx
+            out[i * 2 + 1] = v * scale + dy
+        }
+        return out
     }
 
     private fun quadText(q: FloatArray): String =
