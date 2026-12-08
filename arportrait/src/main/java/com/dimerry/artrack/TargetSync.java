@@ -149,8 +149,15 @@ public final class TargetSync {
             return r;
         }
         List<Backend.RemoteItem> items;
+        boolean completeList;
         try {
-            items = backend.items();
+            Backend.ItemList listing = backend.itemsDetailed(false, "");
+            items = listing.items;
+            // 达到翻页上限时列表不完整：绝不能据此删本地目标。
+            completeList = !listing.truncated;
+            if (listing.truncated) {
+                Log.w(TAG, "cloud list truncated at page cap; skip pruning local targets");
+            }
         } catch (Throwable t) {
             Log.w(TAG, "list failed", t);
             r.failed = 1;
@@ -160,15 +167,17 @@ public final class TargetSync {
 
         // 云端列表现在是「当前账号自己的作品」；把已经从列表消失的远端目标
         // （例如管理员以前误同步的成员照片）从本地目标库删掉，避免继续被识别。
-        Set<String> remoteIds = new HashSet<>();
-        for (Backend.RemoteItem it : items) if (it != null) remoteIds.add(it.id);
-        for (int i = store.size() - 1; i >= 0; i--) {
-            if (cancelled(cancel)) {
-                r.cancelled = true;
-                return r;
+        if (completeList) {
+            Set<String> remoteIds = new HashSet<>();
+            for (Backend.RemoteItem it : items) if (it != null) remoteIds.add(it.id);
+            for (int i = store.size() - 1; i >= 0; i--) {
+                if (cancelled(cancel)) {
+                    r.cancelled = true;
+                    return r;
+                }
+                String rid = store.remoteId(i);
+                if (rid != null && !remoteIds.contains(rid)) store.remove(i);
             }
-            String rid = store.remoteId(i);
-            if (rid != null && !remoteIds.contains(rid)) store.remove(i);
         }
         if (items.isEmpty()) return r;
 
@@ -193,7 +202,7 @@ public final class TargetSync {
                 if (exist >= 0 && videoDir != null && it.hasVideo()) {
                     // 不管 store 里有没有旧路径都指到当前相册缓存：云端换过视频后
                     // 旧 videos/<id>.mp4 不能再被优先播放。
-                    String vp = videoOf(videoDir, it.id);
+                    String vp = videoOf(videoDir, it.id, it.videoName);
                     if (vp != null) {
                         store.setVideo(exist, vp);
                         r.videos++;
@@ -224,7 +233,7 @@ public final class TargetSync {
             if (exist >= 0) {
                 // 已在库里但还没挂视频：把云端相册同步下来的视频补登记上
                 if (videoDir != null && it.hasVideo()) {
-                    String vp = videoOf(videoDir, it.id);
+                    String vp = videoOf(videoDir, it.id, it.videoName);
                     if (vp != null) {
                         store.setVideo(exist, vp);
                         r.videos++;
@@ -267,7 +276,7 @@ public final class TargetSync {
                     continue;
                 }
             }
-            String vp = videoDir != null && it.hasVideo() ? videoOf(videoDir, it.id) : null;
+            String vp = videoDir != null && it.hasVideo() ? videoOf(videoDir, it.id, it.videoName) : null;
             int idx = store.add(bmp, nameOf(it, store.size() + 1), it.id, vp);
             bmp.recycle();
             if (idx < 0) {
@@ -449,11 +458,32 @@ public final class TargetSync {
         }
     }
 
-    /** 云端相册同步下来的叠加视频（v_&lt;id&gt;.mp4），存在才返回路径 */
-    private static String videoOf(File dir, String id) {
+    /** 云端相册同步下来的叠加视频（v_<id>.<ext>），存在才返回路径 */
+    private static String videoOf(File dir, String id, String expectedName) {
         if (dir == null || id == null || id.isEmpty()) return null;
-        File v = new File(dir, "v_" + id + ".mp4");
-        return (v.exists() && v.length() > 0) ? v.getAbsolutePath() : null;
+        // 相册缓存可能用不同扩展名；有 .server 标记时还要确认它仍对应当前视频，
+        // 否则云端换过视频后会一直播旧文件。
+        File mark = new File(dir, "v_" + id + ".server");
+        if (mark.exists()) {
+            try {
+                String marked = new String(java.nio.file.Files.readAllBytes(mark.toPath()),
+                        java.nio.charset.StandardCharsets.UTF_8).trim();
+                if (expectedName != null && !expectedName.isEmpty() && !marked.equals(expectedName)) {
+                    return null;
+                }
+            } catch (Throwable ignore) {
+            }
+        }
+        File best = null;
+        File[] files = dir.listFiles((d, n) -> n.startsWith("v_" + id + ".") && !n.endsWith(".server"));
+        if (files != null) {
+            for (File f : files) {
+                if (f.isFile() && f.length() > 0 && (best == null || f.length() > best.length())) {
+                    best = f;
+                }
+            }
+        }
+        return best == null ? null : best.getAbsolutePath();
     }
 
     /** 用云端创建时间做目标名，解析失败时退回序号命名 */

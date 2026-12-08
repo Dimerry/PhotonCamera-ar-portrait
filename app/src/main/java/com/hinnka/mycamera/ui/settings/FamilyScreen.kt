@@ -425,11 +425,11 @@ fun FamilyScreen(
         }
     }
 
-    fun addMember(target: Backend.Family, account: Backend.Account) {
+    fun addMember(target: Backend.Family, account: Backend.Account, role: String) {
         if (addMemberRunning) return
         addMemberRunning = true
         scope.launch {
-            val error = withContext(Dispatchers.IO) { backend.addMember(target.id, account.username) }
+            val error = withContext(Dispatchers.IO) { backend.addMember(target.id, account.username, role) }
             addMemberRunning = false
             if (error != null) {
                 toast(error)
@@ -686,7 +686,7 @@ fun FamilyScreen(
                 candidates = accountCandidates,
                 running = addMemberRunning,
                 onDismiss = { if (!addMemberRunning) showAddMemberDialog = false },
-                onSelect = { account -> addMember(target, account) }
+                onSelect = { account, role -> addMember(target, account, role) }
             )
         }
     }
@@ -1440,18 +1440,36 @@ private fun AddMemberDialog(
     candidates: List<Backend.Account>,
     running: Boolean,
     onDismiss: () -> Unit,
-    onSelect: (Backend.Account) -> Unit
+    onSelect: (Backend.Account, String) -> Unit
 ) {
+    var role by remember { mutableStateOf("viewer") }
     AlertDialog(
         onDismissRequest = { if (!running) onDismiss() },
         title = { Text(stringResource(R.string.family_add_member_title)) },
         text = {
-            LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                items(candidates, key = { it.id }) { account ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = !running) { onSelect(account) }
+            Column {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("viewer", "editor").forEach { r ->
+                        val on = role == r
+                        Text(
+                            text = roleLabel(r),
+                            color = if (on) OnAccentColor else Color.White,
+                            fontSize = 13.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (on) AccentColor else Color.White.copy(alpha = 0.1f))
+                                .clickable(enabled = !running) { role = r }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                    items(candidates, key = { it.id }) { account ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !running) { onSelect(account, role) }
                             .padding(vertical = 12.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1475,6 +1493,7 @@ private fun AddMemberDialog(
                     }
                     HorizontalDivider(color = FamilyDividerColor)
                 }
+            }
             }
         },
         confirmButton = {

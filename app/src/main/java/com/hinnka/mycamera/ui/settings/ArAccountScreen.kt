@@ -73,16 +73,16 @@ fun ArAccountScreen(
     var loggedIn by remember { mutableStateOf(backend.loggedIn()) }
     var host by rememberSaveable { mutableStateOf(backend.base().orEmpty()) }
     var loginUser by rememberSaveable { mutableStateOf(backend.user().orEmpty()) }
-    var loginPassword by rememberSaveable { mutableStateOf("") }
+    var loginPassword by remember { mutableStateOf("") }
     var loginRunning by remember { mutableStateOf(false) }
 
     var profileUser by remember { mutableStateOf(backend.user().orEmpty()) }
     var profileName by remember { mutableStateOf(backend.displayName()) }
     var profileSaving by remember { mutableStateOf(false) }
 
-    var oldPassword by rememberSaveable { mutableStateOf("") }
-    var newPassword by rememberSaveable { mutableStateOf("") }
-    var confirmPassword by rememberSaveable { mutableStateOf("") }
+    var oldPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var passwordSaving by remember { mutableStateOf(false) }
 
     var showLogoutConfirm by remember { mutableStateOf(false) }

@@ -9,16 +9,7 @@ android {
 
     defaultConfig {
         minSdk = 30
-        buildConfigField(
-            "String",
-            "UPDATE_FEED_URL",
-            "\"https://api.github.com/repos/Dimerry/ar-portrait-Android/releases/latest\""
-        )
         consumerProguardFiles("consumer-rules.pro")
-    }
-
-    buildFeatures {
-        buildConfig = true
     }
 
     compileOptions {

@@ -416,7 +416,9 @@ final class TracearScanner {
         } catch (Throwable t) {
             Log.e(TAG, "process frame failed", t);
             ready = false;
-            return null;
+            // 允许下一帧通过 ensureBuilt() 重建；否则版本号没变就永远不再重建。
+            attemptedVersion = -1;
+            return java.util.Collections.emptyList();
         }
     }
 

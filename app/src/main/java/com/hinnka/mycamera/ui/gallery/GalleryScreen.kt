@@ -451,7 +451,7 @@ fun GalleryScreen(
         Toast.makeText(context, "正在准备视频…", Toast.LENGTH_SHORT).show()
         scope.launch {
             val file = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                val dir = File(context.filesDir, "ar_album").apply { mkdirs() }
+                val dir = com.dimerry.artrack.TargetSync.albumDir(context).apply { mkdirs() }
                 val v = File(dir, "v_${item.id}.mp4")
                 val mark = File(dir, "v_${item.id}.server")
                 val markName = if (mark.exists()) mark.readText().trim() else ""

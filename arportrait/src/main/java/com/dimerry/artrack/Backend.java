@@ -113,6 +113,22 @@ public class Backend {
         return s;
     }
 
+    /**
+     * 与服务端 media::safe_name 对齐的媒体文件名检查：允许 Unicode（历史迁移
+     * 文件名可能是中文/空格），但拒绝空名、路径分隔符和控制字符。
+     */
+    static boolean safeFileName(String name) {
+        if (name == null) return false;
+        String n = name.trim();
+        if (n.isEmpty() || "null".equalsIgnoreCase(n) || "undefined".equalsIgnoreCase(n)) return false;
+        if (n.length() > 255) return false;
+        for (int i = 0; i < n.length(); i++) {
+            char c = n.charAt(i);
+            if (c == '/' || c == '\\' || c == '\0' || Character.isISOControl(c)) return false;
+        }
+        return true;
+    }
+
     public static class RemoteItem {
         public String id;
         public String ownerId;
@@ -131,15 +147,11 @@ public class Backend {
         public int height;
 
         public boolean usable() {
-            return id != null && imageName != null
-                    && !"null".equalsIgnoreCase(imageName)
-                    && imageName.matches("[A-Za-z0-9._-]+");
+            return id != null && safeFileName(imageName);
         }
 
         public boolean hasVideo() {
-            return videoName != null
-                    && !"null".equalsIgnoreCase(videoName)
-                    && videoName.matches("[A-Za-z0-9._-]+");
+            return safeFileName(videoName);
         }
 
         /**
@@ -408,28 +420,51 @@ public class Backend {
 
     // ---------------- 素材库 ----------------
 
-    /** 拉取全部未删除记录（自动翻页，最多 MAX_PAGES 页） */
+    /** 一次列表拉取的结果；truncated=true 表示达到 MAX_PAGES 上限，列表不完整。 */
+    public static class ItemList {
+        public final List<RemoteItem> items = new ArrayList<>();
+        public boolean truncated;
+    }
+
+    /** 拉取全部未删除记录（自动翻页） */
     public List<RemoteItem> items() throws IOException {
-        return items("");
+        return itemsDetailed(false, "").items;
     }
 
     /** 按标题/备注搜索未删除记录（服务端 q 参数），空关键字等价于全部 */
     public List<RemoteItem> items(String query) throws IOException {
-        return items(false, query == null ? "" : query.trim());
+        return itemsDetailed(false, query == null ? "" : query.trim()).items;
     }
 
     /** 拉取回收站记录（服务端 trash=1） */
     public List<RemoteItem> trashItems() throws IOException {
-        return items(true, "");
+        return itemsDetailed(true, "").items;
     }
 
-    private List<RemoteItem> items(boolean trash, String query) throws IOException {
-        List<RemoteItem> out = new ArrayList<>();
+    /** 管理员专用：其他成员的作品（服务端 scope=members；管理员默认列表只有自己的）。 */
+    public List<RemoteItem> memberItems() throws IOException {
+        return itemsDetailed(false, "", "members").items;
+    }
+
+    public ItemList itemsDetailed(boolean trash, String query) throws IOException {
+        return itemsDetailed(trash, query, "");
+    }
+
+    /**
+     * 自动翻页拉取列表。
+     *
+     * @param scope 空串 = 服务端默认范围；"members" = 管理员查看其他成员的作品
+     */
+    public ItemList itemsDetailed(boolean trash, String query, String scope) throws IOException {
+        ItemList out = new ItemList();
         for (int page = 1; page <= MAX_PAGES; page++) {
-            ListPage p = itemsPage(page, PAGE_SIZE, trash, query);
-            out.addAll(p.items);
-            if (p.items.isEmpty() || out.size() >= p.total) break;
+            ListPage p = itemsPage(page, PAGE_SIZE, trash, query, scope);
+            out.items.addAll(p.items);
+            if (p.items.isEmpty() || out.items.size() >= p.total) return out;
         }
+        // 循环跑满上限 = 列表不完整。调用方（如 TargetSync 的 prune）不能把
+        // “没出现在列表里”当成“云端已删除”。
+        out.truncated = true;
         return out;
     }
 
@@ -438,9 +473,10 @@ public class Backend {
         long total;
     }
 
-    private ListPage itemsPage(int page, int pageSize, boolean trash, String query) throws IOException {
+    private ListPage itemsPage(int page, int pageSize, boolean trash, String query, String scope) throws IOException {
         String path = "/api/v1/items?page=" + page + "&pageSize=" + pageSize
                 + (trash ? "&trash=1" : "")
+                + (scope != null && !scope.isEmpty() ? "&scope=" + encode(scope) : "")
                 + (query != null && !query.isEmpty() ? "&q=" + encode(query) : "");
         HttpURLConnection c = open(base(), path, "GET", true);
         try {
@@ -682,7 +718,7 @@ public class Backend {
         String ids = TextUtils.join(",", itemIds);
         String path = "/api/v1/print-jobs/layout?mode=" + Uri.encode(mode)
                 + "&items=" + Uri.encode(ids)
-                + "&paper=" + Uri.encode(paper == null ? "6" : paper)
+                + "&paper=" + Uri.encode(paper == null ? "4x6" : paper)
                 + "&size=" + Uri.encode(idSize == null ? "1" : idSize)
                 + "&marginMm=" + marginMm
                 + "&borderCustom=" + borderCustom
@@ -691,8 +727,12 @@ public class Backend {
                 + "&borderSize=" + borderSize;
         HttpURLConnection c = open(base(), path, "GET", true);
         try {
-            String text = readAll(c.getInputStream());
+            int code = c.getResponseCode();
+            String text = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
             JSONObject json = safeJson(text);
+            if (code >= 400 || json == null) {
+                throw new IOException(errOf(json, "加载打印版式失败 HTTP " + code));
+            }
             PrintLayout out = new PrintLayout();
             out.width = json.optInt("width", 0);
             out.height = json.optInt("height", 0);
@@ -1084,6 +1124,8 @@ public class Backend {
                 JSONObject v = uploadMedia(video, videoMime, "mp4");
                 if (v == null) {
                     up.error = "视频上传失败：" + lastUploadError;
+                    // 主图已经上传成功：建作品前失败，必须把它删掉，否则服务端留下孤儿文件。
+                    deleteMedia(imageName);
                     return up;
                 }
                 videoName = cleanName(v.optString("fileName", ""));
@@ -1115,6 +1157,7 @@ public class Backend {
             JSONObject json = safeJson(text);
             if (code >= 400 || json == null) {
                 up.error = errOf(json, "上传失败 HTTP " + code);
+                cleanupUploads(imageName, videoName);
                 return up;
             }
             up.ok = true;
@@ -1148,6 +1191,9 @@ public class Backend {
             if (err == null) {
                 videoNames.put(itemId, name);
                 statuses.put(itemId, "processing");
+            } else {
+                // 挂载失败：刚上传的视频没有作品引用，删掉避免占满服务端磁盘。
+                deleteMedia(name);
             }
             return err;
         } catch (Throwable t) {
@@ -1218,6 +1264,21 @@ public class Backend {
             return json;
         } finally {
             if (c != null) c.disconnect();
+        }
+    }
+
+    /** 删除刚上传但还没被作品引用的媒体文件；成功返回 null。 */
+    public String deleteMedia(String fileName) {
+        if (fileName == null || fileName.isEmpty()) return null;
+        // 文件名可能含空格/中文（旧数据），按路径段编码而不是 URLEncoder 的 + 号。
+        return write("DELETE", "/api/v1/media/" + Uri.encode(fileName), null);
+    }
+
+    /** 建作品失败时清掉本次上传的主图/视频，避免服务端留下无引用的孤儿文件。 */
+    private void cleanupUploads(String imageName, String videoName) {
+        if (imageName != null && !imageName.isEmpty()) deleteMedia(imageName);
+        if (videoName != null && !videoName.isEmpty() && !videoName.equals(imageName)) {
+            deleteMedia(videoName);
         }
     }
 
@@ -1586,7 +1647,7 @@ public class Backend {
         public String videoName = "";
         public String addedAt = "";
 
-        public boolean hasVideo() { return videoName != null && !videoName.isEmpty(); }
+        public boolean hasVideo() { return Backend.safeFileName(videoName); }
     }
 
     /** 家庭（含成员与相册） */
@@ -1632,8 +1693,8 @@ public class Backend {
         p.ownerName = o.optString("ownerName", "");
         p.title = o.optString("title", "");
         p.createdAt = o.optString("createdAt", "");
-        p.imageName = o.optString("imageName", "");
-        p.videoName = o.optString("videoName", "");
+        p.imageName = cleanName(o.optString("imageName", ""));
+        p.videoName = cleanName(o.optString("videoName", ""));
         p.addedAt = o.optString("addedAt", "");
         return p;
     }
@@ -1755,13 +1816,17 @@ public class Backend {
     }
 
     /**
-     * 某个成员的照片。ar-portrait 没有 member-photos 接口，
-     * 这里退化为「我可见的作品里按 ownerId 过滤」——自己和他人的共享家庭作品都能拿到，
-     * 拿不到他人未共享的作品（服务端也不允许）。
+     * 某个成员的照片。普通账号用默认列表（本人 + 家庭共享）；管理员默认列表
+     * 只有自己的作品，必须显式 scope=members 才能看到其他成员。
      */
     public List<FamilyPhoto> memberPhotos(String familyId, String userId) throws IOException {
+        String selfId = userId();
+        List<RemoteItem> source = (isAdmin() && userId != null && !userId.isEmpty()
+                && !userId.equals(selfId))
+                ? memberItems()
+                : items();
         List<FamilyPhoto> out = new ArrayList<>();
-        for (RemoteItem it : items()) {
+        for (RemoteItem it : source) {
             if (userId != null && !userId.isEmpty() && !userId.equals(it.ownerId)) continue;
             FamilyPhoto p = new FamilyPhoto();
             p.id = it.id;
@@ -1804,12 +1869,17 @@ public class Backend {
         return write("DELETE", "/api/v1/families/" + encode(id), null);
     }
 
-    /** 通过用户名把账号加入家庭，成功返回 null */
+    /** 通过用户名把账号加入家庭，成功返回 null（默认只读）。 */
     public String addMember(String familyId, String username) {
+        return addMember(familyId, username, "viewer");
+    }
+
+    /** @param role viewer 或 editor */
+    public String addMember(String familyId, String username, String role) {
         try {
             JSONObject body = new JSONObject();
             body.put("username", username);
-            body.put("role", "viewer");
+            body.put("role", "editor".equalsIgnoreCase(role) ? "editor" : "viewer");
             return write("POST", "/api/v1/families/" + familyId + "/members", body);
         } catch (Throwable t) {
             return "添加失败：" + t.getClass().getSimpleName();

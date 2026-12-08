@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class ScanEngine(
     context: Context,
     private val listener: Listener,
+    /** 分析帧被消费/丢弃后归还 Y 缓冲，调用方可以复用，避免每帧分配 2 MB。 */
+    private val onFrameDone: ((ByteArray) -> Unit)? = null,
 ) {
     interface Listener {
         fun onReady()
@@ -69,10 +71,10 @@ class ScanEngine(
         builderThread.start()
     }
 
-    fun offer(y: ByteArray, width: Int, height: Int, rotation: Int, tsMs: Long) {
-        if (!ready.get() || width <= 0 || height <= 0) return
-        queue.poll()
-        queue.offer(Frame(y, width, height, rotation, tsMs))
+    fun offer(y: ByteArray, width: Int, height: Int, rotation: Int, tsMs: Long): Boolean {
+        if (!ready.get() || width <= 0 || height <= 0) return false
+        queue.poll()?.let { onFrameDone?.invoke(it.y) }
+        return queue.offer(Frame(y, width, height, rotation, tsMs))
     }
 
     fun targetCount(): Int = scanner.markerCount()
@@ -166,6 +168,8 @@ class ScanEngine(
                 frameCount++
             } catch (t: Throwable) {
                 Log.w(TAG, "scan frame failed", t)
+            } finally {
+                onFrameDone?.invoke(frame.y)
             }
         }
     }

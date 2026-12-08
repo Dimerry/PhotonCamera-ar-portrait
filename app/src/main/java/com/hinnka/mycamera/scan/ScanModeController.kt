@@ -48,6 +48,20 @@ class ScanModeController(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val resultPending = AtomicBoolean(false)
 
+    /** 分析帧 Y 缓冲池：相机线程取、扫描线程归还，最多保留 2 个，避免每帧分配 2 MB。 */
+    private val yPool = java.util.concurrent.ConcurrentLinkedQueue<ByteArray>()
+
+    private fun takeY(size: Int): ByteArray {
+        while (true) {
+            val b = yPool.poll() ?: return ByteArray(size)
+            if (b.size == size) return b
+        }
+    }
+
+    private fun recycleY(buf: ByteArray) {
+        if (yPool.size < 2) yPool.offer(buf)
+    }
+
     private val engine = ScanEngine(context.applicationContext, object : ScanEngine.Listener {
         override fun onReady() { if (!released) publishStatus() }
         override fun onStatus(text: String) {
@@ -60,7 +74,7 @@ class ScanModeController(
                 handleResults(results)
             }
         }
-    })
+    }, ::recycleY)
 
     private val backend = Backend(context.applicationContext)
     private var container: MultiVideoGlView? = null
@@ -75,6 +89,7 @@ class ScanModeController(
     private val videoSeq = AtomicInteger()
     @Volatile private var frontCamera = false
     @Volatile private var released = false
+    @Volatile private var paused = false
     @Volatile private var lastRotation = -1
     private var targetAspect = 0f
 
@@ -116,14 +131,23 @@ class ScanModeController(
 
     fun attachVideoContainer(view: MultiVideoGlView) {
         if (container === view) return
-        stopAllVideos()
+        val oldOverlays = overlays.copyOf()
+        val oldContainer = container
+        overlays.fill(null)
         slots.clear()
         pending.clear()
         resumePositions.clear()
         viewRetiring.fill(false)
-        overlays.forEach { it?.shutdown() }
-        overlays.fill(null)
         container = view
+        if (oldOverlays.any { it != null } || oldContainer != null) {
+            // 停解码、退出 GL 线程都是阻塞操作，放到后台，避免切扫描时卡主线程。
+            Thread({
+                oldOverlays.forEach { it?.shutdown() }
+                if (oldContainer != null) {
+                    for (i in 0 until MultiVideoGlView.MAX_TARGETS) oldContainer.view(i)?.shutdown()
+                }
+            }, "photon-scan-retire").apply { isDaemon = true }.start()
+        }
         for (i in 0 until MultiVideoGlView.MAX_TARGETS) {
             val v = view.view(i) ?: continue
             v.setDirectMode(false)
@@ -141,16 +165,18 @@ class ScanModeController(
     }
 
     fun pause() {
+        paused = true
         stopRenderLoop()
         stopAllVideos()
     }
 
     fun resume() {
+        paused = false
         refreshBorderMode()
         container?.let { c ->
-            for (i in 0 until MultiVideoGlView.MAX_TARGETS) {
-                c.view(i)?.setDirectMode(false)
-                c.view(i)?.ensureEngine()
+            // 只为当前有目标的视图建引擎；6 个全建 EGL 上下文在手机上开销明显。
+            for (slot in slots.values) {
+                c.view(slot.viewIndex)?.setDirectMode(false)
             }
         }
     }
@@ -159,16 +185,24 @@ class ScanModeController(
         released = true
         stopRenderLoop()
         channel.setScanTap(null)
-        engine.release()
-        stopAllVideos()
-        overlays.forEach { it?.shutdown() }
+        val oldOverlays = overlays.copyOf()
         overlays.fill(null)
+        val oldContainer = container
         container = null
         slots.clear()
         pending.clear()
         resumePositions.clear()
         viewRetiring.fill(false)
         ui.value = ScanUiState(status = "")
+        // engine.release() 会 join 分析线程，overlay/GL 的 shutdown 也会 join；
+        // 全部放到后台，退出扫描时不阻塞主线程。
+        Thread({
+            engine.release()
+            oldOverlays.forEach { it?.shutdown() }
+            if (oldContainer != null) {
+                for (i in 0 until MultiVideoGlView.MAX_TARGETS) oldContainer.view(i)?.shutdown()
+            }
+        }, "photon-scan-release").apply { isDaemon = true }.start()
     }
 
     private fun onFrame(frame: StabilizationImageReader.AcquiredImage) {
@@ -182,7 +216,7 @@ class ScanModeController(
             val height = image.height
             val rowStride = plane.rowStride
             val pixelStride = plane.pixelStride
-            val y = ByteArray(width * height)
+            val y = takeY(width * height)
             if (pixelStride == 1 && rowStride == width) {
                 buffer.get(y, 0, minOf(buffer.limit(), y.size))
             } else {
@@ -225,7 +259,7 @@ class ScanModeController(
             }
             val ts = if (frame.timestampNs > 0) frame.timestampNs / 1_000_000L
             else SystemClock.elapsedRealtime()
-            engine.offer(y, width, height, rotation, ts)
+            if (!engine.offer(y, width, height, rotation, ts)) recycleY(y)
         } catch (t: Throwable) {
             Log.w(TAG, "scan frame copy failed", t)
         } finally {
@@ -354,7 +388,6 @@ class ScanModeController(
                         val v = container?.view(slot.viewIndex)
                         v?.showVideo(true)
                         v?.ensureEngine()
-                        overlays[slot.viewIndex]?.setMuted(false)
                     } else if (slot.candidate >= 2 && r.status == 2) {
                         // 视频四边形只由 Tracked 位姿起播；Detected 只负责建槽。
                         startVideoIfNeeded(slot)
@@ -393,6 +426,7 @@ class ScanModeController(
         val oldResume = resumePositions.filter { now - it.value.savedAt > RESUME_HOLD_MS }.keys
         for (idx in oldResume) resumePositions.remove(idx)
         pumpPending(now)
+        updateAudio()
         val active = slots.values.count { now - it.lastSeen <= HOLD_MS }
         ui.value = ui.value.copy(
             status = if (active > 0) "自动识别 · $active 个目标" else statusText(),
@@ -413,8 +447,22 @@ class ScanModeController(
         return VideoOverlay().also { it.attach(view); overlays[idx] = it }
     }
 
+    /**
+     * 同一时刻最多只让一路视频出声：正好一个目标在播时开它的声音，
+     * 多路同时播放时全部静音，避免 5 段视频的声音叠在一起。
+     */
+    private var audioOwner = -1
+
+    private fun updateAudio() {
+        val playing = slots.values.filter { it.playing }
+        val want = if (playing.size == 1) playing[0].viewIndex else -1
+        if (want == audioOwner) return
+        audioOwner = want
+        for (i in overlays.indices) overlays[i]?.setMuted(i != want)
+    }
+
     private fun startVideoIfNeeded(slot: Slot) {
-        if (ui.value.borderOnly || slot.playing || slot.lookupPending || slot.status != 2) return
+        if (paused || ui.value.borderOnly || slot.playing || slot.lookupPending || slot.status != 2) return
         val idx = slot.idx
         val startUs = resumePositions[idx]?.positionUs ?: 0L
         val videoFile = engine.videoFile(idx)

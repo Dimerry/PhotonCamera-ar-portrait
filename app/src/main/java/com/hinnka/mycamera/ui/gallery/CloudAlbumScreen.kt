@@ -211,6 +211,25 @@ internal fun CloudPhotoDetailScreen(
 
     val current = items.getOrNull(pagerState.currentPage)
 
+    // 服务端按角色鉴权：owner/admin 可分享删除，家庭 owner/editor 可打印改图。
+    // 列表接口不带权限字段，这里用 ownerId + 家庭角色推导，避免把必然 403 的按钮亮出来。
+    val selfId = remember { backend.userId() }
+    val isAdmin = remember { backend.isAdmin() }
+    var familyRoles by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(current?.familyId) {
+        val fid = current?.familyId ?: return@LaunchedEffect
+        if (fid.isEmpty() || familyRoles.containsKey(fid)) return@LaunchedEffect
+        val families = withContext(Dispatchers.IO) {
+            runCatching { backend.families() }.getOrDefault(emptyList())
+        }
+        familyRoles = familyRoles + families.filter { it.id == fid }.associate { it.id to it.role }
+    }
+    val familyRole = current?.familyId?.let { familyRoles[it] } ?: ""
+    val canManage = current != null && (isAdmin || current.ownerId == selfId)
+    val canWrite = canManage ||
+            familyRole.equals("owner", ignoreCase = true) ||
+            familyRole.equals("editor", ignoreCase = true)
+
     fun savePhoto(target: Backend.RemoteItem) {
         if (downloading != null) return
         downloading = "photo"
@@ -311,7 +330,7 @@ internal fun CloudPhotoDetailScreen(
                     CloudCircleAction(
                         icon = Icons.Default.Share,
                         description = "分享",
-                        enabled = current != null && !shareBusy,
+                        enabled = current != null && !shareBusy && canManage,
                         loading = shareBusy,
                         onClick = { current?.let { startShare(it) } }
                     )
@@ -319,7 +338,7 @@ internal fun CloudPhotoDetailScreen(
                         CloudCircleAction(
                             icon = AppIcons.Print,
                             description = "打印",
-                            enabled = current != null,
+                            enabled = current != null && canWrite,
                             onClick = { current?.let(onPrint) }
                         )
                         CloudCircleAction(
@@ -332,7 +351,7 @@ internal fun CloudPhotoDetailScreen(
                         CloudCircleAction(
                             icon = Icons.Default.Edit,
                             description = "重命名",
-                            enabled = current != null,
+                            enabled = current != null && canWrite,
                             onClick = {
                                 current?.let {
                                     renameTarget = it
@@ -344,7 +363,7 @@ internal fun CloudPhotoDetailScreen(
                             icon = Icons.Default.Delete,
                             description = "移入回收站",
                             tint = Color(0xFFFF6B6B),
-                            enabled = current != null,
+                            enabled = current != null && canManage,
                             onClick = {
                                 val target = current ?: return@CloudCircleAction
                                 scope.launch {
@@ -441,12 +460,12 @@ internal fun CloudPhotoDetailScreen(
                             showMoreActions = false
                             onPlayVideo(moreItem)
                         }
-                        CloudSheetAction("更换视频") {
+                        CloudSheetAction("更换视频", enabled = canWrite) {
                             showMoreActions = false
                             onChangeVideo(moreItem)
                         }
                     } else {
-                        CloudSheetAction("上传视频") {
+                        CloudSheetAction("上传视频", enabled = canWrite) {
                             showMoreActions = false
                             onChangeVideo(moreItem)
                         }
@@ -670,12 +689,20 @@ private fun ensureCloudVideoFile(
     val ext = name.substringAfterLast('.', "mp4").lowercase()
         .takeIf { it.matches(Regex("[a-z0-9]{1,5}")) } ?: "mp4"
     val out = File(albumDir, "v_${item.id}.$ext")
-    if (out.exists() && out.length() > 0) return out
+    val mark = File(albumDir, "v_${item.id}.server")
+    val expected = item.videoName ?: ""
+    if (out.exists() && out.length() > 0) {
+        // 有标记时必须是同一个视频；没标记的旧缓存按当前视频名补标记。
+        val marked = if (mark.exists()) mark.readText().trim() else expected
+        if (marked == expected) return out
+        out.delete()
+    }
     val path = if (name.startsWith("/")) name else "/f/$name"
     if (backend.download(path, out) <= 0) {
         out.delete()
         return null
     }
+    runCatching { mark.writeText(expected) }
     return if (out.exists() && out.length() > 0) out else null
 }
 
@@ -954,6 +981,8 @@ internal fun CloudPrintPreviewDialog(
     }
 
     LaunchedEffect(mode, itemIds, paper, idSize, marginMm, borderCustom, borderText, borderFont, borderSize) {
+        // 叠字/滑块会连续触发：250ms 去抖，避免每敲一个字都打一次版式请求。
+        kotlinx.coroutines.delay(250)
         loadLayout()
     }
 

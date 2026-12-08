@@ -45,7 +45,13 @@ public final class UploadFlow {
             CaptureQueue queue = new CaptureQueue(app);
             int okCount = 0;
             String firstErr = null;
+            final String startUser = backend.userId();
             for (Uri photoUri : photos) {
+                // 上传循环跨多次网络请求；期间退出/切换账号后不能用新会话继续传旧文件。
+                if (!backend.loggedIn() || !startUser.equals(backend.userId())) {
+                    firstErr = "登录状态已变化，已停止上传";
+                    break;
+                }
                 String name = UploadKit.displayName(app, photoUri);
                 CaptureQueue.Entry e = queue.findByPhotoName(name);
 

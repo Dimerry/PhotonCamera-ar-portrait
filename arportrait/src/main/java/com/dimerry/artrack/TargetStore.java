@@ -61,7 +61,7 @@ public class TargetStore {
                 return t;
             });
     /** 待执行的索引写入，新改动会取消上一次未开始的写入 */
-    private ScheduledFuture<?> pendingWrite;
+    private volatile ScheduledFuture<?> pendingWrite;
 
     private final Context ctx;
     private final File dir;
@@ -123,7 +123,7 @@ public class TargetStore {
         try {
             for (String line : readAll(f)) {
                 if (line.trim().isEmpty()) continue;
-                String[] p = line.split("\\|", 5);
+                String[] p = splitFields(line);
                 if (p.length < 2) continue;
                 Item it = new Item();
                 it.file = p[0];
@@ -145,13 +145,44 @@ public class TargetStore {
         version++;
     }
 
+    /** 索引字段转义：名字来自服务端标题，可能含 `|` 或换行，不能直接拼进行格式。 */
+    private static String field(String s) {
+        if (s == null) return "";
+        return s.replace("\\", "\\\\")
+                .replace("|", "\\|")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r");
+    }
+
+    /** 按未转义的 `|` 切最多 5 段；兼容没有转义的旧索引行。 */
+    private static String[] splitFields(String line) {
+        List<String> out = new ArrayList<>(5);
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c == '\\' && i + 1 < line.length()) {
+                char n = line.charAt(++i);
+                if (n == 'n') cur.append('\n');
+                else if (n == 'r') cur.append('\r');
+                else cur.append(n);
+            } else if (c == '|' && out.size() < 4) {
+                out.add(cur.toString());
+                cur.setLength(0);
+            } else {
+                cur.append(c);
+            }
+        }
+        out.add(cur.toString());
+        return out.toArray(new String[0]);
+    }
+
     /** 索引内容快照，调用方必须持有本对象锁 */
     private String dumpIndex() {
         StringBuilder sb = new StringBuilder();
         for (Item it : items) {
-            sb.append(it.file).append('|').append(it.name).append('|').append(it.added)
-              .append('|').append(it.remoteId == null ? "" : it.remoteId)
-              .append('|').append(it.videoFile == null ? "" : it.videoFile).append('\n');
+            sb.append(field(it.file)).append('|').append(field(it.name)).append('|').append(it.added)
+              .append('|').append(field(it.remoteId)).append('|').append(field(it.videoFile))
+              .append('\n');
         }
         return sb.toString();
     }
