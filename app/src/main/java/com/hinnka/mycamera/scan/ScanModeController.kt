@@ -34,7 +34,7 @@ data class ScanUiState(
 /**
  * TraceAR 多目标扫描：5 路目标同时播放，第 6 个视图固定留作干净换乘位。
  *
- * <p>每个在场目标占一个 VideoGlView / VideoOverlay。目标丢失超过 600ms 后，
+ * <p>每个在场目标占一个 VideoGlView / VideoOverlay。目标丢失超过 260ms 后，
  * 若第 6 个目标已经连续命中 2 帧，就把最久未命中的旧目标连视图一起退休：
  * 新目标在干净换乘位上起播，旧视图摘除并在后台重建，永远不会把旧 SurfaceTexture
  * 和旧解码队列交给新目标。</p>
@@ -288,7 +288,7 @@ class ScanModeController(
         return null
     }
 
-    /** 只在已过 600ms 保持窗口的槽位里选；优先已经停播的目标。 */
+    /** 只在已过 260ms 保持窗口的槽位里选；优先已经停播的目标。 */
     private fun pickVictim(now: Long): Slot? {
         val stale = slots.values.filter { now - it.lastSeen > HOLD_MS }
         if (stale.isEmpty()) return null
@@ -354,7 +354,7 @@ class ScanModeController(
     /**
      * 把 pending 目标送上视图：
      * - 槽位未满且有空闲视图：直接发；
-     * - 已满 5 路：必须等 pending 连续命中 2 帧，选一个超过 600ms 未命中的旧槽位退休，
+     * - 已满 5 路：必须等 pending 连续命中 2 帧，选一个超过 260ms 未命中的旧槽位退休，
      *   新目标立刻用干净备用位起播，旧目标的 viewIndex 进入后台重建。
      */
     private fun pumpPending(now: Long) {
@@ -735,7 +735,7 @@ class ScanModeController(
 
     companion object {
         private const val TAG = "PhotonScanMode"
-        private const val HOLD_MS = 600L
+        private const val HOLD_MS = 260L
         private const val VIDEO_HOLD_MS = 10_000L
         /** 被收回目标的续播位置记忆时长。 */
         private const val RESUME_HOLD_MS = 60_000L
