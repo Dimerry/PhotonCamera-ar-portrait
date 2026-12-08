@@ -37,6 +37,24 @@ jobs:
           java-version: '21'
           distribution: 'corretto'
 
+      - name: Set up Rust (Android target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK
+        run: |
+          if [ ! -d "$ANDROID_HOME/ndk/29.0.14206865" ]; then
+            yes | sdkmanager "ndk;29.0.14206865" > /dev/null
+          fi
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v5
         with:
