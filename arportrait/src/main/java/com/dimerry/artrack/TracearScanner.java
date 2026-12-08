@@ -107,6 +107,8 @@ final class TracearScanner {
     private int[] storeIndices = new int[0];
     private int[] markerWidths = new int[0];
     private int[] markerHeights = new int[0];
+    /** 建库顺序提示：最近扫描过的 remoteId 排在前面（ScanEngine 在重建前设置）。 */
+    private volatile List<String> hotOrder = java.util.Collections.emptyList();
 
     private volatile long attemptedVersion = -1;
     private volatile boolean ready;
@@ -143,6 +145,11 @@ final class TracearScanner {
         synchronized (lock) {
             return markerWidths.length;
         }
+    }
+
+    /** 建库顺序提示：最近扫描过的 remoteId 排在前面。 */
+    void setHotOrder(List<String> ids) {
+        hotOrder = ids == null ? java.util.Collections.emptyList() : ids;
     }
 
     /** 目标库版本变化时启动一次后台重建；分析线程每帧调用。 */
@@ -192,7 +199,22 @@ final class TracearScanner {
             adaptiveAvgMs = 0f;
 
             int compiled = 0;
-            for (int i = 0; i < n && !released; i++) {
+            // 热目标优先建库：检测轮转按下标走，常用的照片应该排在前面。
+            final List<String> hot = hotOrder;
+            final List<Integer> order = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) order.add(i);
+            if (hot != null && !hot.isEmpty()) {
+                final int[] rank = new int[n];
+                for (int i = 0; i < n; i++) {
+                    rank[i] = ScanHistory.rank(hot, store.remoteId(i));
+                }
+                order.sort((a, b) -> {
+                    int c = Integer.compare(rank[a], rank[b]);
+                    return c != 0 ? c : Integer.compare(a, b);
+                });
+            }
+            for (int pos = 0; pos < n && !released; pos++) {
+                final int i = order.get(pos);
                 if (store.version() != version) {
                     error = "目标库在编译期间变化，稍后重试";
                     attemptedVersion = -1;
@@ -200,7 +222,7 @@ final class TracearScanner {
                 }
                 File src = store.fileFor(i);
                 if (src == null || !src.isFile()) {
-                    buildDone = i + 1;
+                    buildDone = pos + 1;
                     continue;
                 }
                 File cache = store.tracearCacheFile(src.getName(), MARKER_MAX_SIDE);
@@ -223,7 +245,7 @@ final class TracearScanner {
                         }
                     }
                 }
-                buildDone = i + 1;
+                buildDone = pos + 1;
             }
             ok = compiled > 0 && store.version() == version && !released;
             if (!ok && error.isEmpty()) {

@@ -10,6 +10,8 @@ import android.view.Choreographer
 import com.dimerry.artrack.Backend
 import com.dimerry.artrack.MultiVideoGlView
 import com.dimerry.artrack.ScanEngine
+import com.dimerry.artrack.ScanHistory
+import com.dimerry.artrack.Trace
 import com.dimerry.artrack.VideoGlView
 import com.dimerry.artrack.VideoOverlay
 import com.hinnka.mycamera.camera.CameraState
@@ -101,6 +103,14 @@ class ScanModeController(
 
     private val renderCallback = Choreographer.FrameCallback { onRenderFrame(it) }
 
+    /** 本次扫描已写过热列表的目标：每目标只写一次，避免每帧写偏好。 */
+    private val touchedTargets = HashSet<Int>()
+    /** 调试：最近一次焦距 / 参照目标，用于发现跳变。 */
+    private var lastFocalRatio = 0f
+    private var lastRefIdx = -1
+    private var lastRefLogAt = 0L
+    private val jumpLogAt = LongArray(MultiVideoGlView.MAX_TARGETS)
+
     private class Slot(val idx: Int, val viewIndex: Int) {
         var lastSeen = 0L
         var candidate = 0
@@ -112,6 +122,10 @@ class ScanModeController(
         var lastArea = 0f
         /** 最近一帧 core 返回的状态：1 = Detected，2 = Tracked。 */
         var status = 0
+        /** 最近一帧的质量 / 深度 / 焦距，调试跳变时一并记录。 */
+        var quality = 0f
+        var depth = 0f
+        var focal = 0f
     }
 
     private class Pending(var hits: Int, var lastSeen: Long, var aspect: Float, var status: Int)
@@ -386,11 +400,31 @@ class ScanModeController(
         // 新目标会把后面才处理、但本帧其实还有结果的旧目标槽位抢走。
         valid.forEach { r -> slots[r.storeIdx]?.lastSeen = now }
         for (r in valid) {
+            // 热列表：每目标每次扫描只记一次，建库时常用的照片会排在前面。
+            if (touchedTargets.add(r.storeIdx)) {
+                val rid = engine.remoteId(r.storeIdx)
+                if (rid != null && rid.isNotEmpty()) ScanHistory.touch(context, rid)
+            }
+            // 焦距是全局估计、按里程碑步进；它是“瞬间缩放”的头号嫌疑，变化就打一行。
+            if (r.focalRatio > 0f) {
+                if (lastFocalRatio > 0f &&
+                    kotlin.math.abs(r.focalRatio - lastFocalRatio) > lastFocalRatio * 0.002f
+                ) {
+                    Trace.log(
+                        "ScanFocal",
+                        "f=${fmt(lastFocalRatio)}->${fmt(r.focalRatio)} idx=${r.storeIdx} st=${r.status}",
+                    )
+                }
+                lastFocalRatio = r.focalRatio
+            }
             val slot = slots[r.storeIdx]
             if (slot != null) {
                 slot.lastSeen = now
                 slot.aspect = r.targetAspect
                 slot.status = r.status
+                slot.quality = r.quality
+                slot.depth = r.depth
+                slot.focal = r.focalRatio
                 slot.candidate++
                 if (!ui.value.borderOnly) {
                     if (slot.playing) {
@@ -623,16 +657,23 @@ class ScanModeController(
             val cur = current[ref.idx]
             if (prev != null && cur != null) QuadMath.homography(prev, cur) else null
         } else null
+        val refIdx = ref?.idx ?: -1
+        if (refIdx != lastRefIdx && now - lastRefLogAt > 300L) {
+            lastRefLogAt = now
+            Trace.log("ScanRef", "ref=${lastRefIdx}->${refIdx} active=${active.size}")
+            lastRefIdx = refIdx
+        }
 
         var firstQuad: List<Float>? = null
         for (slot in active) {
             val view = container?.view(slot.viewIndex) ?: continue
             val measured = current[slot.idx] ?: continue
             var accepted = measured
+            var predicted: FloatArray? = null
             if (refH != null && slot !== ref) {
                 val prev = slot.lastQuad
                 if (prev != null) {
-                    val predicted = QuadMath.applyQuad(refH, prev)
+                    predicted = QuadMath.applyQuad(refH, prev)
                     val diag = Math.hypot(
                         (measured[4] - measured[0]).toDouble(),
                         (measured[5] - measured[1]).toDouble()
@@ -647,6 +688,7 @@ class ScanModeController(
                     }
                 }
             }
+            logQuadJump(slot, measured, predicted, accepted, now)
             slot.lastQuad = accepted.copyOf()
             slot.lastArea = QuadMath.area(accepted)
             // 视频四边形只跟 Tracked 位姿走；Detected 帧只用于建槽和画追踪框。
@@ -689,6 +731,40 @@ class ScanModeController(
             renderLoop = false
         }
     }
+
+    /**
+     * 调试：四边形单帧跳变超过对角线 5% 时，把关键状态写进 Trace。
+     * Trace 只有 96KB 滚动空间，所以只在异常时记录，并做每槽 800ms 冷却。
+     */
+    private fun logQuadJump(
+        slot: Slot,
+        measured: FloatArray,
+        predicted: FloatArray?,
+        accepted: FloatArray,
+        now: Long,
+    ) {
+        val prev = slot.lastQuad ?: return
+        if (now - jumpLogAt[slot.viewIndex] < 800L) return
+        val diag = Math.hypot(
+            (measured[4] - measured[0]).toDouble(),
+            (measured[5] - measured[1]).toDouble(),
+        ).toFloat().coerceAtLeast(1f)
+        val err = QuadMath.meanCornerError(accepted, prev)
+        if (err <= diag * 0.05f) return
+        jumpLogAt[slot.viewIndex] = now
+        Trace.log(
+            "ScanJump",
+            "idx=${slot.idx} vi=${slot.viewIndex} st=${slot.status} q=${fmt(slot.quality)}" +
+                " z=${fmt(slot.depth)} f=${fmt(slot.focal)} err=${fmt(err)} diag=${fmt(diag)}" +
+                " pred=${predicted?.let(::quadText) ?: "-"}" +
+                " meas=${quadText(measured)} prev=${quadText(prev)} acc=${quadText(accepted)}",
+        )
+    }
+
+    private fun quadText(q: FloatArray): String =
+        (0 until 8).joinToString(",") { Math.round(q[it]).toString() }
+
+    private fun fmt(v: Float): String = String.format(java.util.Locale.US, "%.2f", v)
 
     private fun setVideoQuadPx(slot: Slot, px: FloatArray) {
         val view = container?.view(slot.viewIndex) ?: return

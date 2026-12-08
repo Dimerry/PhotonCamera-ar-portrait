@@ -34,6 +34,12 @@ class ScanEngine(
         val targetAspect: Float,
         val engineReady: Boolean,
         val poseValid: Boolean,
+        /** TraceAR 质量（跟踪：存活 patch × NCC；检测：inliers/40）。 */
+        val quality: Float = 0f,
+        /** 位姿深度（相机坐标系 z，标记宽 = 1）；无位姿时为 0。 */
+        val depth: Float = 0f,
+        /** 当前焦距估计 f / 帧长边。 */
+        val focalRatio: Float = 0f,
     )
 
     private data class Frame(
@@ -213,6 +219,9 @@ class ScanEngine(
                         targetAspect = sr.targetAspect,
                         engineReady = sr.engineReady,
                         poseValid = sr.poseValid,
+                        quality = sr.quality,
+                        depth = if (sr.poseValid) sr.poseT[2].toFloat() else 0f,
+                        focalRatio = sr.focalRatio.toFloat(),
                     ),
                 )
             }
@@ -251,6 +260,7 @@ class ScanEngine(
             }
             if (!running.get() || gen != buildGen) return
             store.reload()
+            scanner.setHotOrder(ScanHistory.recent(appContext))
             scanner.invalidate()
             scanner.ensureBuilt()
             var lastStatus = ""
