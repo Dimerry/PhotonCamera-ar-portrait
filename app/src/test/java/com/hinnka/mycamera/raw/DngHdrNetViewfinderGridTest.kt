@@ -215,25 +215,20 @@ class DngHdrNetViewfinderGridTest {
     }
 
     @Test
-    fun postExposureMetadataRestoresOnlyTheRolloffContract() {
-        val legacyProperties = mapOf(
-            "photonHdrNetPostExposureEv" to "1.25",
-            "photonHdrNetPostExposureEvContract" to "hdrnet_post_dehaze_viewfinder_v1",
-        )
-        assertNull(RawPhotonHdrMetadata.readPostExposureEv(legacyProperties))
+    fun shortGainMetadataIsOnlyTrustedWithItsContract() {
+        val legacyProperties = mapOf("photonHdrNetSourceToShortGain" to "1.25")
+        // 没有合约的裸值不可信
+        assertNull(RawPhotonHdrMetadata.readFinalShortGain(legacyProperties))
 
         val properties = RawPhotonHdrMetadata.write(
             properties = legacyProperties,
             hdrRatio = 2f,
             finalShortGain = 0.5f,
-            postExposureEv = 1.25f,
         )
-        assertEquals(
-            "hdrnet_post_dehaze_viewfinder_rolloff_v2",
-            properties["photonHdrNetPostExposureEvContract"],
-        )
-        assertEquals(1.25f, checkNotNull(RawPhotonHdrMetadata.readPostExposureEv(properties)), 0f)
         assertEquals(2f, checkNotNull(RawPhotonHdrMetadata.read(properties)), 0f)
         assertEquals(0.5f, checkNotNull(RawPhotonHdrMetadata.readFinalShortGain(properties)), 0f)
+        // 合约不匹配时不能把旧值当成本次配方
+        val unknown = properties + ("photonHdrNetSourceToShortGainContract" to "unknown")
+        assertNull(RawPhotonHdrMetadata.readFinalShortGain(unknown))
     }
 }

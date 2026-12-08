@@ -54,8 +54,10 @@ public final class ModeKit {
         String m = themeMode(c);
         if ("light".equals(m)) return false;
         if ("dark".equals(m)) return true;
-        // 默认跟随 Photon 设置的深色风格，避免出现白底与外层设置不一致
-        return true;
+        // system：真正跟随系统 uiMode（旧实现恒返回深色，与“跟随系统”文案不符）
+        int mode = c.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK;
+        return mode == Configuration.UI_MODE_NIGHT_YES;
     }
 
     public static int bg(Context c) {

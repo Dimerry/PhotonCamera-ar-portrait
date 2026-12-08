@@ -631,7 +631,7 @@ public class VideoOverlay {
         t.start();
     }
 
-    public void stop() {
+    public synchronized void stop() {
         running = false;
         playGen++;
         Trace.log("Video", "stop");

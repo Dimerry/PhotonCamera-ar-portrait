@@ -24,8 +24,15 @@ class RawProfileExposureGlTest {
         assertTrue(belowThreshold.rampBlack > 0f)
         assertEquals(0f, atThreshold.rampBlack, 0f)
         assertEquals(
+            DcpDefaultBlackRender.Auto,
+            RawProfileExposureGl.resolveDefaultBlackRender(DcpDefaultBlackRender.Auto),
+        )
+        assertEquals(
             DcpDefaultBlackRender.None,
-            RawProfileExposureGl.resolveDefaultBlackRender(2f, DcpDefaultBlackRender.Auto),
+            RawProfileExposureGl.resolveDefaultBlackRender(
+                DcpDefaultBlackRender.Auto,
+                outputReferred = true,
+            ),
         )
     }
 

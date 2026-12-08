@@ -167,7 +167,17 @@ class ScanModeController(
     fun pause() {
         paused = true
         stopRenderLoop()
-        stopAllVideos()
+        // 先收 UI 状态，再在后台真正停止解码（stop() 会 join 解码线程，不能在主线程做）。
+        for (slot in slots.values) {
+            slot.lastQuad = null
+            slot.lastArea = 0f
+            slot.playing = false
+            slot.lookupPending = false
+            slot.lookupSeq++
+            container?.view(slot.viewIndex)?.clearQuad()
+            container?.view(slot.viewIndex)?.showVideo(false)
+        }
+        for (i in overlays.indices) if (overlays[i] != null) stopVideoAsync(i)
     }
 
     fun resume() {
@@ -453,6 +463,21 @@ class ScanModeController(
      */
     private var audioOwner = -1
 
+    /** 正在后台停止的视图：停止完成前不能给这个视图起新的播放（stop 会杀掉新播放）。 */
+    private val stoppingViews = java.util.concurrent.ConcurrentHashMap<Int, Boolean>()
+
+    private fun stopVideoAsync(viewIndex: Int) {
+        val ov = overlays[viewIndex] ?: return
+        if (stoppingViews.putIfAbsent(viewIndex, true) != null) return
+        Thread({
+            try {
+                ov.stop()
+            } finally {
+                stoppingViews.remove(viewIndex)
+            }
+        }, "photon-video-stop").apply { isDaemon = true }.start()
+    }
+
     private fun updateAudio() {
         val playing = slots.values.filter { it.playing }
         val want = if (playing.size == 1) playing[0].viewIndex else -1
@@ -462,7 +487,8 @@ class ScanModeController(
     }
 
     private fun startVideoIfNeeded(slot: Slot) {
-        if (paused || ui.value.borderOnly || slot.playing || slot.lookupPending || slot.status != 2) return
+        if (paused || stoppingViews.containsKey(slot.viewIndex) || ui.value.borderOnly
+            || slot.playing || slot.lookupPending || slot.status != 2) return
         val idx = slot.idx
         val startUs = resumePositions[idx]?.positionUs ?: 0L
         val videoFile = engine.videoFile(idx)
