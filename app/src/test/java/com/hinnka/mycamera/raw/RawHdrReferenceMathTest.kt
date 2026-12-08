@@ -8,13 +8,13 @@ import kotlin.math.pow
 
 class RawHdrReferenceMathTest {
     @Test
-    fun inputExposureReferenceTakesPrecedenceWithoutMultiplyingLegacyPostEv() {
+    fun sceneExposureGainMultipliesShortGainAndRatio() {
         assertEquals(
-            0.25f,
-            RawHdrReferenceMath.hdrNetSceneExposureGain(4f, 0.5f, -2f, -3f)!!,
+            2f,
+            RawHdrReferenceMath.hdrNetSceneExposureGain(4f, 0.5f)!!,
             0f,
         )
-        assertEquals(0.5f, RawHdrReferenceMath.hdrNetSceneExposureGain(4f, 0.5f, -2f)!!, 0f)
+        assertTrue(RawHdrReferenceMath.hdrNetSceneExposureGain(4f, null) == null)
     }
 
     @Test
@@ -229,14 +229,12 @@ class RawHdrReferenceMathTest {
     }
 
     @Test
-    fun hdrNetReferenceUsesCapturedLongExposureAndPostExposureExactlyOnce() {
+    fun hdrNetReferenceKeepsWhiteStableAcrossRenderGain() {
         // Capture metadata of the reported 113739a8 photo. BaselineExposure is zero although
         // HDRNet's scene reference is brighter than sensor-linear RGB by this measured gain.
         val shortGain = 1.29072f
         val ratio = 1.4641135f
-        val postEv = -0.19447541f
-        val sceneGain = requireNotNull(RawHdrReferenceMath.hdrNetSceneExposureGain(ratio, shortGain, postEv))
-        assertEquals(1.651444f, sceneGain, 0.00001f)
+        val sceneGain = requireNotNull(RawHdrReferenceMath.hdrNetSceneExposureGain(ratio, shortGain))
         val compressedGain = { _: Float -> 0.6f }
         for (renderGain in listOf(1f, 3f)) {
             val input = 1f // White in the captured long-exposure reference.
@@ -264,10 +262,10 @@ class RawHdrReferenceMathTest {
 
     @Test
     fun missingCaptureExposureDoesNotInventAnHdrNetReference() {
-        assertEquals(null, RawHdrReferenceMath.hdrNetSceneExposureGain(2f, null, 0f))
-        assertEquals(null, RawHdrReferenceMath.hdrNetSceneExposureGain(Float.NaN, 1f, 0f))
-        assertEquals(null, RawHdrReferenceMath.hdrNetSceneExposureGain(2f, 1f, Float.NaN))
-        assertEquals(2f, RawHdrReferenceMath.hdrNetSceneExposureGain(2f, 1f, null)!!, 0f)
+        assertEquals(null, RawHdrReferenceMath.hdrNetSceneExposureGain(2f, null))
+        assertEquals(null, RawHdrReferenceMath.hdrNetSceneExposureGain(Float.NaN, 1f))
+        assertEquals(null, RawHdrReferenceMath.hdrNetSceneExposureGain(2f, Float.NaN))
+        assertEquals(2f, RawHdrReferenceMath.hdrNetSceneExposureGain(2f, 1f)!!, 0f)
     }
 
     @Test

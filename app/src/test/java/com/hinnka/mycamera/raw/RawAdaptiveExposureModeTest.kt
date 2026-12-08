@@ -5,12 +5,12 @@ import org.junit.Test
 
 class RawAdaptiveExposureModeTest {
     @Test
-    fun resolveKeepsOffWhenBothAlgorithmsAreDisabled() {
+    fun resolveKeepsOffWhenAllAlgorithmsAreDisabled() {
         assertEquals(
             RawAdaptiveExposureMode.OFF,
             RawAdaptiveExposureMode.resolve(
                 usePhotonHdr = false,
-                useLegacyAutoExposure = false,
+                useQualcommAdrc = false,
             ),
         )
     }
@@ -21,27 +21,29 @@ class RawAdaptiveExposureModeTest {
             RawAdaptiveExposureMode.PHOTON_HDR,
             RawAdaptiveExposureMode.resolve(
                 usePhotonHdr = true,
-                useLegacyAutoExposure = true,
+                useQualcommAdrc = false,
             ),
         )
+        // Qualcomm ADRC 优先于 Photon HDR
         assertEquals(
-            RawAdaptiveExposureMode.LEGACY_AUTO_EXPOSURE,
+            RawAdaptiveExposureMode.QUALCOMM_ADRC,
             RawAdaptiveExposureMode.resolve(
-                usePhotonHdr = false,
-                useLegacyAutoExposure = true,
+                usePhotonHdr = true,
+                useQualcommAdrc = true,
             ),
         )
     }
 
     @Test
-    fun persistedOffDoesNotEnableEitherAlgorithm() {
+    fun persistedOffDoesNotEnableAnyAlgorithm() {
         assertEquals(
             RawAdaptiveExposureMode.OFF,
-            RawAdaptiveExposureMode.fromPersistedValue(
-                value = "OFF",
-                usePhotonHdr = false,
-                useLegacyAutoExposure = false,
-            ),
+            RawAdaptiveExposureMode.fromPersistedValue(value = "OFF"),
+        )
+        // 旧的 HDRNet 持久化名仍映射到 Photon HDR
+        assertEquals(
+            RawAdaptiveExposureMode.PHOTON_HDR,
+            RawAdaptiveExposureMode.fromPersistedValue(value = "HDRNET"),
         )
     }
 }

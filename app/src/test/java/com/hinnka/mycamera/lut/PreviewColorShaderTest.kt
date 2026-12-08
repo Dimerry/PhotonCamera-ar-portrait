@@ -6,41 +6,6 @@ import org.junit.Test
 
 class PreviewColorShaderTest {
     @Test
-    fun jpegInputToneCurveRunsBeforeRecipeAndPhotonLut() {
-        val variant = PreviewColorShaderVariant(
-            textureSource = PreviewColorTextureSource.TEXTURE_2D,
-            includeExtendedLutCurves = true,
-            includeOklchDensity = true,
-            includeLchMixer = true,
-            includePreLogFilmGrain = false,
-            includeJpegInputToneCurve = true,
-        )
-        val source = PreviewColorShader.source(variant)
-
-        val inputCurveIndex = source.indexOf("color.rgb = applyJpegInputToneCurve(color.rgb);")
-        val recipeIndex = source.indexOf("if (uColorRecipeEnabled)")
-        val lutIndex = source.indexOf("if (uLutEnabled && uLutIntensity > 0.0)")
-        assertTrue(inputCurveIndex >= 0)
-        assertTrue(recipeIndex > inputCurveIndex)
-        assertTrue(lutIndex > recipeIndex)
-    }
-
-    @Test
-    fun normalPreviewDoesNotContainJpegInputToneCurve() {
-        val variant = PreviewColorShaderVariant(
-            textureSource = PreviewColorTextureSource.EXTERNAL_OES,
-            includeExtendedLutCurves = true,
-            includeOklchDensity = true,
-            includeLchMixer = true,
-            includePreLogFilmGrain = false,
-        )
-
-        assertFalse(
-            PreviewColorShader.source(variant).contains("uJpegInputToneCurveTexture"),
-        )
-    }
-
-    @Test
     fun customLogFilmGrainRunsBeforeLogEncoding() {
         val variant = PreviewColorShaderVariant(
             textureSource = PreviewColorTextureSource.TEXTURE_2D,

@@ -62,13 +62,19 @@ class RawPhotonHdrMetadataTest {
         for (suffix in listOf(
             // 重复键：歧义
             "finalShortGain=0.75",
-            // 缺 ratio
-            "hdrNetFinalShortGain=0.5",
             // 非法 gain
             "hdrNetFinalShortGain=NaN\nhdrNetFinalHdrRatio=4.0",
         )) {
             assertEquals(existing, RawPhotonHdrMetadata.restoreFromSummary(existing, prefix + suffix))
         }
+        // 只有 gain、没有 ratio 也不能生效
+        assertEquals(
+            existing,
+            RawPhotonHdrMetadata.restoreFromSummary(
+                existing,
+                "PhotonCamera RAW AE SummaryText v1\nhdrNetFinalShortGain=0.5",
+            ),
+        )
     }
 
     @Test

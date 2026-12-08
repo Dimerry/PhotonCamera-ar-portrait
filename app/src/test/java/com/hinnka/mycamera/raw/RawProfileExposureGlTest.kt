@@ -7,7 +7,7 @@ import kotlin.math.pow
 
 class RawProfileExposureGlTest {
     @Test
-    fun baselineExposureAtOrAboveTwoDisablesDefaultBlackRender() {
+    fun autoBlackRenderStaysContinuousAcrossBaselineExposure() {
         val belowThreshold = RawProfileExposureGl.compute(
             profileExposureCompensation = 0f,
             dngBaselineExposure = 1.999f,
@@ -22,7 +22,14 @@ class RawProfileExposureGlTest {
         )
 
         assertTrue(belowThreshold.rampBlack > 0f)
-        assertEquals(0f, atThreshold.rampBlack, 0f)
+        // Auto 黑位在 ramp 里连续生效，不再在 2 EV 处突然关闭。
+        assertEquals(0.005f, atThreshold.rampBlack, 1e-6f)
+        val whiteAtThreshold = 2f.pow(-2f)
+        assertEquals(
+            1f,
+            atThreshold.rampSlope * (whiteAtThreshold - atThreshold.rampBlack),
+            1e-5f,
+        )
         assertEquals(
             DcpDefaultBlackRender.Auto,
             RawProfileExposureGl.resolveDefaultBlackRender(DcpDefaultBlackRender.Auto),
@@ -37,13 +44,8 @@ class RawProfileExposureGlTest {
     }
 
     @Test
-    fun largeBaselineExposureNormalizationStaysLinearWhenAutoBlackWasRequested() {
+    fun largeBaselineExposureRampMapsWhiteToOneWithAutoBlack() {
         val baselineExposureEv = 6.588512f
-        val baselineGain = 2.0f.pow(baselineExposureEv)
-        val sceneInput = 0.5500106f
-        val profileGain = 0.75050706f
-        val preRampValue = sceneInput * profileGain / baselineGain
-
         val ramp = RawProfileExposureGl.compute(
             profileExposureCompensation = 0f,
             dngBaselineExposure = baselineExposureEv,
@@ -51,12 +53,10 @@ class RawProfileExposureGlTest {
             useRamp = true,
         )
 
-        assertEquals(0f, ramp.rampBlack, 0f)
-        assertEquals(
-            sceneInput * profileGain,
-            preRampValue * ramp.rampSlope,
-            1e-5f,
-        )
+        // BaselineExposure 由 ramp 自己消费：白点必须精确落在 1。
+        val white = 2f.pow(-baselineExposureEv)
+        assertEquals(0.005f, ramp.rampBlack, 1e-6f)
+        assertEquals(1f, ramp.rampSlope * (white - ramp.rampBlack), 1e-5f)
     }
 
 }

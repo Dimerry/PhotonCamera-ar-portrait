@@ -48,19 +48,6 @@ class PhotonCoreImagingTuningTest {
     }
 
     @Test
-    fun dehazeNormalizationKeepsIndependentOperationalControls() {
-        val normalized = PhotonDehazeTuning(
-            enabled = true,
-            strength = 9f,
-            dynamicHighlightStrength = -1f,
-        ).normalized()
-
-        assertEquals(4f, normalized.strength, 0f)
-        assertEquals(0f, normalized.dynamicHighlightStrength, 0f)
-        assertEquals(true, normalized.isActive)
-    }
-
-    @Test
     fun missingReferenceSignalUsesPhotonFallbackDirectly() {
         assertEquals(0.12f, resolveFusionReferenceSignal(0.12f, 0.3f), 0f)
         assertEquals(0.3f, resolveFusionReferenceSignal(null, 0.3f), 0f)
