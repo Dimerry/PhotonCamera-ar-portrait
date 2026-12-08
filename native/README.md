@@ -5,7 +5,7 @@ Rust tracking core and wraps it in a small JNI library. The web SDK's
 worker/WASM layer is **not** used: the core is plain `std` Rust and compiles
 directly for Android.
 
-- Upstream: `Dimerry/TraceAR` tag `v0.4.0-photon.1` (maintained fork of
+- Upstream: `Dimerry/TraceAR` tag `v0.4.2-photon.1` (maintained fork of
   `CagKebabi/TraceAR`, fork base `36e7694`, MIT). Pinned in
   `TRACEAR_VERSION`.
 - `tracear-core/` is synced from that tag. Local algorithm patches live in the
@@ -49,7 +49,7 @@ Cargo for build-script linking; this machine falls back to `~/opt/gcc12/bin`.
 ```bash
 bash tools/test-tracear-host.sh    # desktop: compile + synthetic detection + tracking
 (cd native && cargo test --release)            # JNI helpers
-(cd native/tracear-core && cargo test --release)  # core suite (64 tests incl. fork scheduling/duplicate tests)
+(cd native/tracear-core && cargo test --release)  # core suite (66 tests incl. fork scheduling/duplicate tests)
 ```
 
 Photon Camera 的扫描界面没有独立的自检页；改内核后跑上面的桌面测试，

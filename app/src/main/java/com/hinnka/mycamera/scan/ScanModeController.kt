@@ -65,7 +65,7 @@ class ScanModeController(
     }
 
     private val engine = ScanEngine(context.applicationContext, object : ScanEngine.Listener {
-        override fun onReady() { if (!released) publishStatus() }
+        override fun onReady() { if (!released) { syncFocalPin(force = true); publishStatus() } }
         override fun onStatus(text: String) {
             if (!released) ui.value = ui.value.copy(status = text)
         }
@@ -110,6 +110,9 @@ class ScanModeController(
     private var lastRefIdx = -1
     private var lastRefLogAt = 0L
     private val jumpLogAt = LongArray(MultiVideoGlView.MAX_TARGETS)
+    /** 最近一次应用的 zoom 键（intrinsic × 用户倍率）与锁定后的 f。 */
+    private var zoomKey = Float.NaN
+    private var focalPin = 0f
 
     private class Slot(val idx: Int, val viewIndex: Int) {
         var lastSeen = 0L
@@ -138,6 +141,7 @@ class ScanModeController(
 
     fun start() {
         refreshBorderMode()
+        syncFocalPin(force = true)
         ui.value = ScanUiState(
             status = "正在启动扫描…",
             showBorder = borderMode != 0,
@@ -395,6 +399,7 @@ class ScanModeController(
 
     private fun handleResults(results: List<ScanEngine.ScanResult>) {
         if (released) return
+        syncFocalPin()
         refreshBorderMode()
         val now = SystemClock.elapsedRealtime()
         val valid = results.filter { it.engineReady && it.storeIdx >= 0 && it.poseValid }
@@ -802,6 +807,32 @@ class ScanModeController(
             out[i * 2 + 1] = v * scale + dy
         }
         return out
+    }
+
+    /**
+     * 用硬件内参 × 当前 zoom 锁定焦距（f / 长边）。
+     *
+     * zoom 不变时什么都不做（值保持冻结）；双指、变焦条或镜头切换改变
+     * zoom 时立即跟随。不再运行 H 中位数自标定，避免多目标样本互相拉偏。
+     */
+    private fun syncFocalPin(force: Boolean = false) {
+        val st = state()
+        val cam = st.getCurrentCameraInfo()
+        val zoom = (cam?.intrinsicZoomRatio ?: 1f) * st.zoomRatio
+        if (!force && zoomKey.isFinite() && abs(zoom - zoomKey) < 1e-4f) return
+        zoomKey = zoom
+        val fMm = cam?.focalLength ?: 0f
+        val sensorLong = maxOf(cam?.sensorPhysicalWidth ?: 0f, cam?.sensorPhysicalHeight ?: 0f)
+        if (fMm <= 0f || sensorLong <= 0f) {
+            Trace.log("ScanFocalPin", "no hardware intrinsics; keep estimator")
+            return
+        }
+        focalPin = fMm * zoom / sensorLong
+        engine.setFocalRatio(focalPin)
+        Trace.log(
+            "ScanFocalPin",
+            "f=${fmt(focalPin)} zoom=${fmt(zoom)} fMm=${fmt(fMm)} sensor=${fmt(sensorLong)}",
+        )
     }
 
     private fun quadText(q: FloatArray): String =

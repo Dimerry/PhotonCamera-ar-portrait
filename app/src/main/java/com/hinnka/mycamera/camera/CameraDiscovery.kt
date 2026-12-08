@@ -1579,6 +1579,8 @@ class CameraDiscovery(private val context: Context) {
             activeArraySize = activeArraySize,
             focalLength = focalLength,
             focalLength35mmEquivalent = focalLength35mm,
+            sensorPhysicalWidth = physicalSize?.width ?: 0f,
+            sensorPhysicalHeight = physicalSize?.height ?: 0f,
             zoomSteps = listOf(1f),
             intrinsicZoomRatio = intrinsicZoomRatio,
             hardwareLevel = hardwareLevel,

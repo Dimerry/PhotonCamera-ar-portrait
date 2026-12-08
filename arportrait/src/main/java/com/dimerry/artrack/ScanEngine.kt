@@ -90,6 +90,9 @@ class ScanEngine(
 
     fun targetCount(): Int = scanner.markerCount()
 
+    /** 锁定焦距（f / 长边）；<=0 恢复自标定。 */
+    fun setFocalRatio(ratio: Float) = scanner.setFocalRatio(ratio)
+
     fun targetName(idx: Int): String = try { store.name(idx) } catch (_: Throwable) { "" }
 
     fun videoFile(idx: Int): String? = try { store.videoFile(idx) } catch (_: Throwable) { null }

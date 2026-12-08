@@ -109,6 +109,8 @@ final class TracearScanner {
     private int[] markerHeights = new int[0];
     /** 建库顺序提示：最近扫描过的 remoteId 排在前面（ScanEngine 在重建前设置）。 */
     private volatile List<String> hotOrder = java.util.Collections.emptyList();
+    /** 外部锁定焦距（f / 长边）：硬件内参 × 当前 zoom；<=0 表示继续自标定。 */
+    private volatile float pendingFocalRatio = 0f;
 
     private volatile long attemptedVersion = -1;
     private volatile boolean ready;
@@ -131,6 +133,22 @@ final class TracearScanner {
 
     boolean isBuilding() {
         return building && !released;
+    }
+
+    /**
+     * 锁定焦距（f / 长边）。传硬件内参 × 当前 zoom；<=0 恢复自标定。
+     * 引擎还没建好时先记下，nativeCreate 后立即应用。
+     */
+    void setFocalRatio(float ratio) {
+        pendingFocalRatio = ratio > 0f ? ratio : 0f;
+        synchronized (lock) {
+            if (handle == 0) return;
+            try {
+                TracearNative.nativeSetFocalRatio(handle, pendingFocalRatio);
+            } catch (Throwable t) {
+                Log.w(TAG, "setFocalRatio failed", t);
+            }
+        }
     }
 
     int buildDone() {
@@ -194,6 +212,9 @@ final class TracearScanner {
             if (newHandle == 0) throw new IllegalStateException("nativeCreate returned 0");
             TracearNative.nativeSetMaxTracked(newHandle, MAX_TRACKED);
             TracearNative.nativeSetMaxPerFrame(newHandle, DEFAULT_PER_FRAME);
+            if (pendingFocalRatio > 0f) {
+                TracearNative.nativeSetFocalRatio(newHandle, pendingFocalRatio);
+            }
             adaptiveApplied = DEFAULT_PER_FRAME;
             adaptiveLocked = 0;
             adaptiveAvgMs = 0f;
