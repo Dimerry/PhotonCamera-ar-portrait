@@ -1,15 +1,16 @@
 # TraceAR native core (Android)
 
-This directory vendors [TraceAR](https://github.com/CagKebabi/TraceAR)'s portable
+This directory vendors [TraceAR](https://github.com/Dimerry/TraceAR)'s portable
 Rust tracking core and wraps it in a small JNI library. The web SDK's
 worker/WASM layer is **not** used: the core is plain `std` Rust and compiles
 directly for Android.
 
-- Upstream: `CagKebabi/TraceAR`, commit `36e76944e72c4c60b88bbfa08dabdcc71268f636`
-  (`tracear-core` 0.2.1, MIT).
-- `tracear-core/` is vendored from upstream with one small local patch in
-  `src/pipeline.rs` (see "Local patches" below). Keep patches minimal and
-  marked so upstream updates stay diffable.
+- Upstream: `Dimerry/TraceAR` tag `v0.3.0-photon.1` (maintained fork of
+  `CagKebabi/TraceAR`, fork base `36e7694`, MIT). Pinned in
+  `TRACEAR_VERSION`.
+- `tracear-core/` is synced from that tag. Local algorithm patches live in the
+  fork itself (see its `UPSTREAM.md`); this repository should not add new
+  patches to the vendored crate.
 - `src/lib.rs` is ours: JNI exports used by
   `arportrait/src/main/java/com/dimerry/artrack/TracearNative.java`.
 
@@ -19,6 +20,7 @@ directly for Android.
 native/
 ├── Cargo.toml              cdylib "libtracear.so"
 ├── src/lib.rs              JNI bridge (engine, compile, Y-plane process)
+├── TRACEAR_VERSION         pinned Dimerry/TraceAR release tag
 ├── tracear-core/           vendored upstream crate (MIT, see LICENSE)
 └── tests/.../TracearHostSmoke.java   desktop JNI smoke test
 ```
@@ -47,7 +49,7 @@ Cargo for build-script linking; this machine falls back to `~/opt/gcc12/bin`.
 ```bash
 bash tools/test-tracear-host.sh    # desktop: compile + synthetic detection + tracking
 (cd native && cargo test --release)            # JNI helpers
-(cd native/tracear-core && cargo test --release)  # core suite (57 tests incl. local scheduling tests)
+(cd native/tracear-core && cargo test --release)  # core suite (57 tests incl. fork scheduling tests)
 ```
 
 Photon Camera 的扫描界面没有独立的自检页；改内核后跑上面的桌面测试，
@@ -89,18 +91,19 @@ the pose fields into a `ScanResult`; `TracearPose` then uses the filtered 6DoF
 pose + SE(3) velocity to predict the display-time pose and project the marker
 plane. The old homography smoothing / gyro chain no longer exists.
 
-## Local patches to tracear-core
+## Keeping tracear-core in sync
 
-Keep upstream code as close to pristine as possible; every patch is marked
-`[Photon patch]` in the source and must be re-applied when updating upstream.
+The core is a vendored copy of `Dimerry/TraceAR` at the tag in
+`TRACEAR_VERSION`. Algorithm changes (detection scheduling, mutual exclusion,
+filtering) are made in the fork, not here:
 
-- `src/pipeline.rs` (detection scheduling): recently lost ("priority") markers
-  used to be attempted in marker index order with no rotation, so a small
-  per-frame budget always served the lowest indices and starved the rest for
-  the whole `priority_frames` (30) window. Added
-  `DetectSchedule::priority_attempts` (default 2) to cap priority retries per
-  frame and `Pipeline::priority_cursor` to rotate through them; cold-target
-  round-robin is unchanged. Tests: `pipeline::schedule_tests`.
+1. Land the change in `Dimerry/TraceAR`, run `cargo test`, tag a release.
+2. Copy `core/tracear-core` from that tag over `native/tracear-core/`.
+3. Update `TRACEAR_VERSION`, rebuild the Android library and commit.
+
+The current tag already contains the priority-scheduling fix
+(`DetectSchedule::priority_attempts`, `Pipeline::priority_cursor`), so no
+local patch remains in the vendored crate.
 
 After changing anything under `tracear-core/`, rebuild the Android library:
 `bash tools/build-tracear.sh` (the Gradle `buildTracearNative` task does it
