@@ -222,8 +222,9 @@ real printed photo.
 ## 📄 License
 
 - Photon Camera source code: [Apache License 2.0](./LICENSE)
+- Modification summary: [MODIFICATIONS.md](./MODIFICATIONS.md); attribution: [NOTICE](./NOTICE)
 - `arportrait/` port module: [MIT](./arportrait/LICENSE-AR-PORTRAIT)
-- `native/tracear-core/` (TraceAR 0.2.1): [MIT](./native/tracear-core/LICENSE)
+- `native/tracear-core/` (TraceAR, Dimerry/TraceAR fork): [MIT](./native/tracear-core/LICENSE)
 - Third-party components, models, fonts, LUTs and assets follow their own
   license notices in the repository.
 

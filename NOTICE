@@ -1,0 +1,16 @@
+Photon Camera AR
+Copyright 2025-2026 Hinnka and Photon Camera contributors
+Modifications Copyright 2026 Dimerry
+
+This product is an unofficial fork of Photon Camera:
+https://github.com/bjzhou/PhotonCamera
+
+It includes software developed as Photon Camera and licensed under the
+Apache License, Version 2.0 (see LICENSE).
+
+The fork adds the AR cloud album, scanning/overlay integration and related
+UI changes. See MODIFICATIONS.md for a summary of modifications.
+
+Bundled third-party components remain under their own licenses. In
+particular, the TraceAR core is MIT-licensed, Copyright Ahmet Güleş, and is
+vendored at native/tracear-core (see its LICENSE).

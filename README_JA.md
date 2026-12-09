@@ -196,8 +196,9 @@ bash tools/test-tracear-host.sh
 ## 📄 ライセンス
 
 - Photon Camera のソースコード：[Apache License 2.0](./LICENSE)
+- 変更内容：[MODIFICATIONS.md](./MODIFICATIONS.md)；帰属表示：[NOTICE](./NOTICE)
 - `arportrait/` 移植モジュール：[MIT](./arportrait/LICENSE-AR-PORTRAIT)
-- `native/tracear-core/`（TraceAR 0.2.1）：[MIT](./native/tracear-core/LICENSE)
+- `native/tracear-core/`（TraceAR、Dimerry/TraceAR fork）：[MIT](./native/tracear-core/LICENSE)
 - サードパーティのコンポーネント、モデル、フォント、LUT、素材は、リポジトリ内の
   それぞれのライセンス表記に従います。
 
