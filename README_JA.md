@@ -18,7 +18,7 @@ ar-portrait プロジェクトの管理者が保守しています。元プロ�
 - **カメラに統合**：カメラ上部バーのスキャンボタンからスキャンモードに入り、現在のカメラと
   プレビュー YUV パイプラインを再利用します。
 - **TraceAR エンジン**：検出、トラッキング、6DoF 姿勢は vendored の TraceAR Rust コア
-  （0.2.1、MIT）を JNI 経由で使用します。解析フレームは姿勢だけを更新し、描画ループが
+  （Dimerry/TraceAR fork、v0.4.2-photon.1、MIT）を JNI 経由で使用します。解析フレームは姿勢だけを更新し、描画ループが
   vsync ごとに 1 回投影します。トラッキングボックスと動画オーバーレイは同じ四隅を共有します。
 - **安定したオーバーレイ**：解析フレームは長辺 640px。短時間の取りこぼしは 260ms 保持し、
   動画は非表示でも 2.5s デコードを続けるため、ちらつきや再開時の飛びを抑えます。
@@ -206,7 +206,8 @@ bash tools/test-tracear-host.sh
 
 - **Photon Camera**：カメラ、LUT、計算フォトグラフィのパイプライン
 - **TraceAR**：平面ターゲットの検出、トラッキング、6DoF 姿勢
-  （<https://github.com/CagKebabi/TraceAR>）
+  （上流 <https://github.com/CagKebabi/TraceAR>、メンテナンス fork
+  <https://github.com/Dimerry/TraceAR>）
 - **ar-portrait**：AR アルバムサーバーと Android 移植の基盤
 
 ## 🤝 フィードバック

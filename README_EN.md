@@ -20,7 +20,7 @@ the paper.
 - **Built into the camera**: the scan button in the camera top bar enters scan
   mode and reuses the current camera and preview YUV pipeline.
 - **TraceAR engine**: detection, tracking and 6DoF pose come from the vendored
-  TraceAR Rust core (0.2.1, MIT) through JNI. Analysis frames only update the
+  TraceAR Rust core (Dimerry/TraceAR fork, v0.4.2-photon.1, MIT) through JNI. Analysis frames only update the
   pose; the render loop projects it once per vsync, and the tracking box and
   video overlay share the same quad.
 - **Stable overlay**: 640px-long-edge analysis frames; a 260 ms hold through
@@ -232,7 +232,8 @@ real printed photo.
 
 - **Photon Camera**: camera, LUT and computational-photography pipeline
 - **TraceAR**: planar-target detection, tracking and 6DoF pose
-  (<https://github.com/CagKebabi/TraceAR>)
+  (upstream <https://github.com/CagKebabi/TraceAR>; maintained fork
+  <https://github.com/Dimerry/TraceAR>)
 - **ar-portrait**: AR album server and the Android port foundation
 
 ## 🤝 Feedback
