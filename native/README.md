@@ -5,7 +5,7 @@ Rust tracking core and wraps it in a small JNI library. The web SDK's
 worker/WASM layer is **not** used: the core is plain `std` Rust and compiles
 directly for Android.
 
-- Upstream: `Dimerry/TraceAR` tag `v0.4.2-photon.1` (maintained fork of
+- Upstream: `Dimerry/TraceAR` tag `v0.4.6-photon.1` (maintained fork of
   `CagKebabi/TraceAR`, fork base `36e7694`, MIT). Pinned in
   `TRACEAR_VERSION`.
 - `tracear-core/` is synced from that tag. Local algorithm patches live in the
@@ -70,6 +70,7 @@ Photon Camera 的扫描界面没有独立的自检页；改内核后跑上面的
 | `nativeSetMaxTracked/MaxPerFrame` | scheduling (Android: maxTracked=5, adaptive maxPerFrame 1..8) |
 | `nativeProcessY(...)` | one camera frame from a Java `byte[]` Y plane (tests/fallback) |
 | `nativeProcessYBuffer(...)` | zero-copy direct `ByteBuffer` Y plane, rotates/grayscales in one pass |
+| `...ProcessY*(..., roiX, roiY, roiW, roiH, ...)` | optional normalized ROI, cropped from the rotated preview frame |
 | `nativeReset` | drop tracking/filter state |
 
 `nativeProcessYBuffer` takes the direct Y plane with its row stride, a
@@ -78,6 +79,17 @@ and area-resize happen in Rust, so the Java side does not need an OpenCV Mat
 or a Java `byte[]` copy for the camera path. Photon Camera 的预览 YUV 帧要在
 Camera2 回调返回前结束租约，所以 `ScanEngine` 先把它拷成紧凑 `byte[]`，
 再用 `nativeProcessY` 交给 Rust；旋转/缩放仍由 Rust 一遍完成，输出长边封顶 640。
+
+### ROI digital zoom
+
+`nativeProcessY` / `nativeProcessYBuffer` take an optional normalized ROI
+(`x, y, width, height` of the rotated full analysis frame; width <= 0 disables
+it). The bridge rotates the preview frame at full resolution, crops the ROI
+there and area-resizes it to the ROI's share of the 640-px process long side,
+then calls `Session::process_roi`. Homographies, pose, focal ratio and
+intrinsics stay in full-frame coordinates, so the Java overlay code needs no
+changes. The follow state machine lives in Java (`RoiFollow` / `RoiMath`) and
+runs on the scan thread; it is enabled from AR settings (`roi_follow`).
 The returned buffer is `37` doubles per loaded marker:
 
 ```text

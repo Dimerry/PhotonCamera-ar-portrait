@@ -182,6 +182,39 @@ fn survives_jerky_motion_with_blur_and_exposure() {
 /// and the frame after that arrives quickly, so a uniform-spacing velocity
 /// prediction would overshoot ~5x. Tracking must stick through all of it.
 #[test]
+#[test]
+fn external_detection_worker_acquires_and_tracks() {
+    let marker_img = synthetic::textured_image(320, 320, 7);
+    let mut tracking = Pipeline::new();
+    tracking.add_marker(compile_marker(&marker_img, &CompileConfig::default()));
+    let mut detector = Pipeline::new();
+    detector.add_marker(compile_marker(&marker_img, &CompileConfig::default()));
+    let h_gt = synthetic::trajectory_homography(320.0, 320.0, 640.0, 480.0, 0.4);
+    let bg = synthetic::textured_image(640, 480, 42);
+
+    let frame0 = render(&marker_img, &bg, &h_gt, 1000);
+    let res = &tracking.process_tracking(&frame0, 0.0)[0];
+    assert_eq!(res.status, MarkerStatus::NotFound);
+    let attempts = tracking.last_detect_indices.clone();
+    assert_eq!(attempts, vec![0], "the lost marker should be scheduled");
+
+    let detections = detector.detect_frame(&frame0, &attempts);
+    assert!(!detections.is_empty(), "external detector found nothing");
+    tracking.apply_detections(0.0, &detections);
+
+    let frame1 = render(&marker_img, &bg, &h_gt, 1001);
+    let res = &tracking.process_tracking(&frame1, 33.0)[0];
+    assert_eq!(res.status, MarkerStatus::Tracked, "external detection did not hand off");
+
+    // Several more frames stay tracked, exactly like the single-worker path.
+    for f in 2..12u64 {
+        let frame = render(&marker_img, &bg, &h_gt, 1000 + f);
+        let res = &tracking.process_tracking(&frame, f as f64 * 33.0)[0];
+        assert_eq!(res.status, MarkerStatus::Tracked, "frame {f} lost the target");
+    }
+}
+
+#[test]
 fn handoff_survives_motion_jump_exposure_shift_and_variable_timing() {
     let marker_img = synthetic::textured_image(320, 320, 7);
     let mut pipeline = Pipeline::new();
@@ -221,4 +254,32 @@ fn handoff_survives_motion_jump_exposure_shift_and_variable_timing() {
         .sum::<f64>()
         / 4.0;
     assert!(err < 1.0, "corner error after variable-timing hand-off = {err:.2} px");
+}
+
+#[test]
+fn stateless_detection_split_matches_detect_frame() {
+    let marker_img = synthetic::textured_image(320, 320, 7);
+    let mut detector = Pipeline::new();
+    detector.add_marker(compile_marker(&marker_img, &CompileConfig::default()));
+    let h_gt = synthetic::trajectory_homography(320.0, 320.0, 640.0, 480.0, 0.4);
+    let bg = synthetic::textured_image(640, 480, 42);
+    let frame = render(&marker_img, &bg, &h_gt, 1000);
+
+    let direct = detector.detect_frame(&frame, &[0]);
+    assert!(!direct.is_empty(), "detect_frame found nothing");
+    detector.detect_begin(&frame, &[0]);
+    assert_eq!(detector.detect_pending_attempts(), &[0]);
+    assert!(detector.detect_pending_features().is_some());
+    let split = detector.detect_end_cpu();
+    assert_eq!(direct.len(), split.len());
+    for (a, b) in direct.iter().zip(split.iter()) {
+        assert_eq!(a.marker, b.marker);
+        assert!((a.homography - b.homography).norm() < 1e-9);
+        assert_eq!(a.inliers, b.inliers);
+        assert_eq!(a.matches, b.matches);
+    }
+    // Empty attempts leave no pending half-frame behind.
+    detector.detect_begin(&frame, &[]);
+    assert!(detector.detect_pending_features().is_none());
+    assert!(detector.detect_end_cpu().is_empty());
 }

@@ -11,13 +11,16 @@
 - 目标识别、跟踪与 6DoF 位姿全部由 TraceAR 的 Rust 核心完成（`native/`，JNI）。
   `ScanEngine` 是宿主预览 YUV 管线与 TraceAR 之间的胶水层；`ScanModeController`
   每个 vsync 用 `TracearPose` 把位姿外推并投影成四角，追踪框与叠加视频共用这组四角。
+- 远距离目标放大（ROI）：`RoiFollow` 每帧按目标在分析帧里的四角重算裁切区域，
+  JNI 从预览分辨率裁切后再放大到 640 长边；设置页「AR 相册 → 远距离目标放大」
+  开关，适合单个小/远目标，多目标分散时自动退回接近全帧。
   旧 OpenCV / ORB / LK / QuadSmoother / 陀螺仪预测链路已全部移除。
 - 设置页的「检查更新」在宿主内关闭：旧更新源会下载 `com.dimerry.artrack` 的独立 APK，
   与 Photon Camera 包名不一致。后续由宿主统一发版。
 
 ## TraceAR 内核
 
-- Rust 源码在 `native/`（上游 0.2.1 原样 vendored），JNI 导出在 `native/src/lib.rs`。
+- Rust 源码在 `native/`（版本见 `native/TRACEAR_VERSION`），JNI 导出在 `native/src/lib.rs`。
 - `bash tools/build-tracear.sh` 产出 `arportrait/src/main/jniLibs/arm64-v8a/libtracear.so`；
   Gradle 的 `buildTracearNative` 任务挂在 `preBuild` 上自动补编。`.so` 不入库。
 - 目标编译缓存是 `files/targets/.tracear/*.s640.tracear`，文件名含源文件长度/mtime。

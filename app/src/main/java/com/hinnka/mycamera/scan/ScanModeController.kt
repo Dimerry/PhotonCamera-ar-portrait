@@ -14,6 +14,7 @@ import com.dimerry.artrack.ScanHistory
 import com.dimerry.artrack.Trace
 import com.dimerry.artrack.VideoGlView
 import com.dimerry.artrack.VideoOverlay
+import com.hinnka.mycamera.camera.CameraInfo
 import com.hinnka.mycamera.camera.CameraState
 import com.hinnka.mycamera.camera.PreviewYuvFrameChannel
 import com.hinnka.mycamera.stabilization.StabilizationImageReader
@@ -46,6 +47,10 @@ class ScanModeController(
     private val channel: PreviewYuvFrameChannel,
     private val state: () -> CameraState,
     private val ui: MutableStateFlow<ScanUiState>,
+    /** 扫描目标 3A：中心 x/y、尺寸、分析帧宽高比（均归一化）。 */
+    private val onScanTarget: ((Float, Float, Float, Float) -> Unit)? = null,
+    /** 目标丢失 / 退出扫描：恢复相机默认 AF/AE。 */
+    private val onScanTargetLost: (() -> Unit)? = null,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val resultPending = AtomicBoolean(false)
@@ -97,6 +102,11 @@ class ScanModeController(
 
     private val prefs = context.getSharedPreferences("artrack", Context.MODE_PRIVATE)
     @Volatile private var borderMode = readBorderMode()
+    /** 已下发给引擎的 ROI 跟随状态，避免每帧重复下发。 */
+    private var roiFollowApplied = false
+    /** 扫描目标 3A 的节流与平滑状态。 */
+    private var meterAt = 0L
+    private var meterTarget: FloatArray? = null
     private var renderLoop = false
     private val renderQuad = FloatArray(8)
     private val sceneGain = FloatArray(MultiVideoGlView.MAX_TARGETS) { 1f }
@@ -110,9 +120,12 @@ class ScanModeController(
     private var lastRefIdx = -1
     private var lastRefLogAt = 0L
     private val jumpLogAt = LongArray(MultiVideoGlView.MAX_TARGETS)
-    /** 最近一次应用的 zoom 键（intrinsic × 用户倍率）与锁定后的 f。 */
-    private var zoomKey = Float.NaN
+    /** 最近一次成功下发的焦距键（cameraId × zoom × fMm × 有效传感器长边）。 */
+    private val focalLock = Any()
+    private var focalKey: String? = null
     private var focalPin = 0f
+    /** 最近一帧分析帧的宽高比；未知时为 0。 */
+    private var frameAspect = 0f
 
     private class Slot(val idx: Int, val viewIndex: Int) {
         var lastSeen = 0L
@@ -141,6 +154,7 @@ class ScanModeController(
 
     fun start() {
         refreshBorderMode()
+        refreshRoiFollow()
         syncFocalPin(force = true)
         ui.value = ScanUiState(
             status = "正在启动扫描…",
@@ -205,6 +219,7 @@ class ScanModeController(
     fun resume() {
         paused = false
         refreshBorderMode()
+        refreshRoiFollow()
         container?.let { c ->
             // 只为当前有目标的视图建引擎；6 个全建 EGL 上下文在手机上开销明显。
             for (slot in slots.values) {
@@ -215,6 +230,7 @@ class ScanModeController(
 
     fun release() {
         released = true
+        onScanTargetLost?.invoke()
         stopRenderLoop()
         channel.setScanTap(null)
         val oldOverlays = overlays.copyOf()
@@ -399,8 +415,11 @@ class ScanModeController(
 
     private fun handleResults(results: List<ScanEngine.ScanResult>) {
         if (released) return
-        syncFocalPin()
+        val first = results.firstOrNull()
+        syncFocalPin(frameW = first?.frameW ?: 0, frameH = first?.frameH ?: 0)
         refreshBorderMode()
+        refreshRoiFollow()
+        updateScanMetering(results)
         val now = SystemClock.elapsedRealtime()
         val valid = results.filter { it.engineReady && it.storeIdx >= 0 && it.poseValid }
         val seen = HashSet<Int>()
@@ -630,6 +649,75 @@ class ScanModeController(
         }
     }
 
+    /**
+     * 扫描模式 3A：把 AF/AE 区域指向质量最高的已跟踪目标。
+     * 300ms 节流 + EMA 平滑 + 滞回，避免对焦/曝光抽动。
+     */
+    private fun updateScanMetering(results: List<ScanEngine.ScanResult>) {
+        // 检测（st=1）阶段也把 3A 指过去：远距离目标常常先只检测到，
+        // 曝光/对焦跟不上就永远进不了跟踪（st=2）。
+        val tracked = results
+            .filter {
+                it.status >= 1 && it.quality >= 0.3f &&
+                    it.frameW > 0 && it.frameH > 0 && it.hCorners != null
+            }
+            .maxWithOrNull(compareBy({ it.status }, { it.quality }))
+        val now = SystemClock.elapsedRealtime()
+        if (tracked == null) {
+            if (meterTarget != null && now - meterAt > 500L) {
+                meterTarget = null
+                meterAt = now
+                onScanTargetLost?.invoke()
+                Trace.log("Scan3A", "target lost; restore metering")
+            }
+            return
+        }
+        if (now - meterAt < 300L) return
+        val corners = tracked.hCorners!!
+        var minX = corners[0]
+        var maxX = corners[0]
+        var minY = corners[1]
+        var maxY = corners[1]
+        for (i in 1 until 4) {
+            val x = corners[i * 2]
+            val y = corners[i * 2 + 1]
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+        }
+        val fw = tracked.frameW.toFloat()
+        val fh = tracked.frameH.toFloat()
+        val cx = ((minX + maxX) * 0.5f / fw).coerceIn(0f, 1f)
+        val cy = ((minY + maxY) * 0.5f / fh).coerceIn(0f, 1f)
+        val size = (maxOf(maxX - minX, maxY - minY) / maxOf(fw, fh)).coerceIn(0.02f, 1f)
+        val prev = meterTarget
+        val sx = prev?.let { it[0] + 0.5f * (cx - it[0]) } ?: cx
+        val sy = prev?.let { it[1] + 0.5f * (cy - it[1]) } ?: cy
+        val ss = prev?.let { it[2] + 0.5f * (size - it[2]) } ?: size
+        if (prev != null &&
+            abs(sx - prev[0]) < 0.01f &&
+            abs(sy - prev[1]) < 0.01f &&
+            abs(ss - prev[2]) < 0.02f
+        ) return
+        meterAt = now
+        meterTarget = floatArrayOf(sx, sy, ss)
+        onScanTarget?.invoke(sx, sy, ss, fw / fh)
+        Trace.log(
+            "Scan3A",
+            String.format(java.util.Locale.US, "target cx=%.3f cy=%.3f size=%.3f", sx, sy, ss),
+        )
+    }
+
+    /** 远距离目标放大（ROI 自动跟随）；设置页改动后下一帧生效。 */
+    private fun refreshRoiFollow() {
+        val on = prefs.getBoolean("roi_follow", false)
+        if (on == roiFollowApplied) return
+        roiFollowApplied = on
+        engine.setRoiFollow(on, -1)
+        Trace.log("ScanMode", "roi follow = $on")
+    }
+
     private fun statusText(): String {
         if (engine.targetCount() == 0) return "目标库为空 · 请先同步云端作品"
         return "扫描中 · 库内 ${engine.targetCount()} 个目标"
@@ -810,29 +898,73 @@ class ScanModeController(
     }
 
     /**
-     * 用硬件内参 × 当前 zoom 锁定焦距（f / 长边）。
+     * 用当前镜头的物理焦距 × 当前 zoom 锁定焦距（f / 长边）。
      *
-     * zoom 不变时什么都不做（值保持冻结）；双指、变焦条或镜头切换改变
-     * zoom 时立即跟随。不再运行 H 中位数自标定，避免多目标样本互相拉偏。
+     * `zoomRatio` 是直接下发给当前打开相机的 CONTROL_ZOOM_RATIO，已相对当前
+     * 镜头；`intrinsicZoomRatio` 只是相对主摄的显示倍率，不能再乘一次。
+     * 只有相机、内参或 zoom 变化时才重新下发；拿不到内参时显式解锁，
+     * 避免切到没有物理尺寸的镜头后还沿用上一颗镜头的焦距。
      */
-    private fun syncFocalPin(force: Boolean = false) {
-        val st = state()
-        val cam = st.getCurrentCameraInfo()
-        val zoom = (cam?.intrinsicZoomRatio ?: 1f) * st.zoomRatio
-        if (!force && zoomKey.isFinite() && abs(zoom - zoomKey) < 1e-4f) return
-        zoomKey = zoom
-        val fMm = cam?.focalLength ?: 0f
-        val sensorLong = maxOf(cam?.sensorPhysicalWidth ?: 0f, cam?.sensorPhysicalHeight ?: 0f)
-        if (fMm <= 0f || sensorLong <= 0f) {
-            Trace.log("ScanFocalPin", "no hardware intrinsics; keep estimator")
-            return
+    private fun syncFocalPin(force: Boolean = false, frameW: Int = 0, frameH: Int = 0) {
+        synchronized(focalLock) {
+            if (frameW > 0 && frameH > 0) {
+                frameAspect = maxOf(frameW, frameH).toFloat() / minOf(frameW, frameH).toFloat()
+            }
+            val st = state()
+            val cam = st.getCurrentCameraInfo()
+            val zoom = st.zoomRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
+            val fMm = cam?.focalLength ?: 0f
+            val sensorLong = effectiveSensorLong(cam)
+            if (!fMm.isFinite() || fMm <= 0f || !sensorLong.isFinite() || sensorLong <= 0f) {
+                if (focalPin != 0f && engine.setFocalRatio(0f)) {
+                    focalPin = 0f
+                    Trace.log("ScanFocalPin", "no hardware intrinsics; unlock estimator")
+                }
+                focalKey = null
+                return
+            }
+            val key = String.format(
+                java.util.Locale.US,
+                "%s:%.4f:%.4f:%.4f",
+                cam?.cameraId ?: "?",
+                zoom,
+                fMm,
+                sensorLong,
+            )
+            if (!force && key == focalKey) return
+            val pin = fMm * zoom / sensorLong
+            if (engine.setFocalRatio(pin)) {
+                focalKey = key
+                focalPin = pin
+                Trace.log(
+                    "ScanFocalPin",
+                    "f=${fmt(pin)} zoom=${fmt(zoom)} fMm=${fmt(fMm)} sensor=${fmt(sensorLong)} " +
+                        "aspect=${fmt(frameAspect)} cam=${cam?.cameraId}",
+                )
+            } else {
+                focalKey = null
+            }
         }
-        focalPin = fMm * zoom / sensorLong
-        engine.setFocalRatio(focalPin)
-        Trace.log(
-            "ScanFocalPin",
-            "f=${fmt(focalPin)} zoom=${fmt(zoom)} fMm=${fmt(fMm)} sensor=${fmt(sensorLong)}",
-        )
+    }
+
+    /**
+     * 实际画面用到的传感器长边（mm）。传感器物理尺寸是完整像素阵列；
+     * 分析帧若裁成不同宽高比，长边会被裁短，焦距比也要跟着用有效长边。
+     */
+    private fun effectiveSensorLong(cam: CameraInfo?): Float {
+        val pw = cam?.sensorPhysicalWidth ?: 0f
+        val ph = cam?.sensorPhysicalHeight ?: 0f
+        if (pw <= 0f || ph <= 0f) return 0f
+        val sensorLong = maxOf(pw, ph)
+        val sensorShort = minOf(pw, ph)
+        val aa = cam?.activeArraySize
+        val sensorAspect = if (aa != null && aa.width() > 0 && aa.height() > 0) {
+            maxOf(aa.width(), aa.height()).toFloat() / minOf(aa.width(), aa.height()).toFloat()
+        } else {
+            sensorLong / sensorShort
+        }
+        val aspect = if (frameAspect > 0f) frameAspect else sensorAspect
+        return if (aspect >= sensorAspect) sensorLong else sensorShort * aspect
     }
 
     private fun quadText(q: FloatArray): String =

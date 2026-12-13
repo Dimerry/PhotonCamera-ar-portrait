@@ -23,6 +23,9 @@ trap 'rm -rf "$OUT"' EXIT
 echo "==> javac + java"
 javac -d "$OUT" \
   arportrait/src/main/java/com/dimerry/artrack/TracearNative.java \
-  native/tests/com/dimerry/artrack/TracearHostSmoke.java
+  arportrait/src/main/java/com/dimerry/artrack/RoiMath.java \
+  native/tests/com/dimerry/artrack/TracearHostSmoke.java \
+  native/tests/com/dimerry/artrack/RoiMathSmoke.java
 java -Djava.library.path="$PWD/native/target/release" \
   -cp "$OUT" com.dimerry.artrack.TracearHostSmoke
+java -cp "$OUT" com.dimerry.artrack.RoiMathSmoke

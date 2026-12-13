@@ -13,7 +13,7 @@
 ### 目标扫描与视频叠加
 
 - **原生集成**：相机顶栏的扫描按钮直接进入扫描模式，复用当前相机与预览 YUV 管线。
-- **TraceAR 内核**：识别、跟踪与 6DoF 位姿由 vendored TraceAR Rust 核心（Dimerry/TraceAR fork，v0.4.2-photon.1，MIT）
+- **TraceAR 内核**：识别、跟踪与 6DoF 位姿由 vendored TraceAR Rust 核心（Dimerry/TraceAR fork，v0.4.6-photon.1，MIT）
   通过 JNI 完成。分析帧只更新位姿；渲染线程每个 vsync 投影一次，
   追踪框与叠加视频共用同一组四角。
 - **稳定叠加**：640 长边分析帧；短暂丢帧保持 260ms，视频隐藏后保留 2.5s 解码窗口，

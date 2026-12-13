@@ -90,8 +90,24 @@ class ScanEngine(
 
     fun targetCount(): Int = scanner.markerCount()
 
-    /** 锁定焦距（f / 长边）；<=0 恢复自标定。 */
-    fun setFocalRatio(ratio: Float) = scanner.setFocalRatio(ratio)
+    /** 锁定焦距（f / 长边）；<=0 恢复自标定。返回 false 表示 native 下发失败。 */
+    fun setFocalRatio(ratio: Float): Boolean = scanner.setFocalRatio(ratio)
+
+    /**
+     * ROI 数字变焦自动跟随：每一帧按目标在全帧里的投影四边形重算裁切区域，
+     * 检测/跟踪始终在放大后的目标上。markerIndex < 0 时跟随画面里所有已找到
+     * 目标（并集，适合多目标扫描）；>= 0 时只跟该引擎下标。
+     */
+    fun setRoiFollow(enabled: Boolean, markerIndex: Int = -1): Boolean =
+        scanner.setRoiFollow(enabled, markerIndex)
+
+    fun roiFollowing(): Boolean = scanner.roiFollowing()
+
+    /** 手动归一化 ROI；会关闭跟随。返回 false 表示参数越界。 */
+    fun setRoi(x: Double, y: Double, w: Double, h: Double): Boolean =
+        scanner.setRoi(x, y, w, h)
+
+    fun clearRoi() = scanner.clearRoi()
 
     fun targetName(idx: Int): String = try { store.name(idx) } catch (_: Throwable) { "" }
 

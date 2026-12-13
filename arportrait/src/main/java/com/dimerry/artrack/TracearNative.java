@@ -65,21 +65,30 @@ final class TracearNative {
      *
      * @param stride    row pitch of {@code y} in bytes (>= width)
      * @param rotation  clockwise display rotation: 0/90/180/270
+     * @param roiX      normalized ROI left in the rotated full frame (0..1)
+     * @param roiY      normalized ROI top in the rotated full frame (0..1)
+     * @param roiW      normalized ROI width; <= 0 disables ROI
+     * @param roiH      normalized ROI height
      * @param timestamp frame capture time in ms (monotonic)
      * @return flat {@link #RESULT_STRIDE} doubles per marker, empty on error
      */
     static native double[] nativeProcessY(long handle, byte[] y, int stride,
                                           int width, int height,
                                           int outWidth, int outHeight,
-                                          int rotation, double timestamp);
+                                          int rotation,
+                                          double roiX, double roiY, double roiW, double roiH,
+                                          double timestamp);
 
     /**
      * Zero-copy variant for CameraX direct Y buffers: no Java byte[] copy and
      * no JNI array copy. Rotation is folded into the native grayscale pass.
+     * ROI parameters are the same as {@link #nativeProcessY}.
      */
     static native double[] nativeProcessYBuffer(long handle, ByteBuffer y,
                                                 int stride, int length,
                                                 int width, int height,
                                                 int outWidth, int outHeight,
-                                                int rotation, double timestamp);
+                                                int rotation,
+                                                double roiX, double roiY, double roiW, double roiH,
+                                                double timestamp);
 }

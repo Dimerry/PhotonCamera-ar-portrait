@@ -622,6 +622,13 @@ class Camera2Controller(private val context: Context) {
     private var maxAfRegions = 0
     private var maxAeRegions = 0
     private var pointMeteringViewAspectRatio: Float? = null
+    /** Scan-mode 3A target: normalized center/size in the analysis frame. */
+    private val scanMeteringLock = Any()
+    private var scanMeteringTarget: FloatArray? = null
+    private var scanMeteringApplied = false
+    private var scanMeteringSavedAf: Array<MeteringRectangle>? = null
+    private var scanMeteringSavedAe: Array<MeteringRectangle>? = null
+    private var scanMeteringLogAt = 0L
     private var availableAfModes: IntArray = intArrayOf()
     private var availableEdgeModes: IntArray = intArrayOf()
     private var availableNoiseReductionModes: IntArray = intArrayOf()
@@ -4640,6 +4647,7 @@ class Camera2Controller(private val context: Context) {
     }
 
     private fun submitRegularPreviewRequest(session: CameraCaptureSession, builder: CaptureRequest.Builder) {
+        applyScanTargetMetering(builder)
         val request = builder.build()
         session.setRepeatingRequest(request, previewCallback, cameraHandler)
         if (rawPreviewReader != null) {
@@ -7071,6 +7079,92 @@ class Camera2Controller(private val context: Context) {
             PLog.w(TAG, "Failed to update preview - camera closed or in error state", e)
         } catch (e: IllegalArgumentException) {
             PLog.w(TAG, "Failed to update preview - request settings error", e)
+        }
+    }
+
+// ==================== 扫描目标 3A ====================
+
+    /**
+     * 扫描模式下把 AF/AE 区域指向当前跟踪目标。
+     * 坐标是分析帧归一化的中心与尺寸（0..1），[viewAspect] 为分析帧宽高比。
+     * AF 模式保持 CONTINUOUS_PICTURE（AF-C）；区域是提示，部分机型可能忽略。
+     */
+    fun setScanTargetMetering(
+        normalizedX: Float,
+        normalizedY: Float,
+        normalizedSize: Float,
+        viewAspect: Float,
+    ) {
+        if (!normalizedX.isFinite() || !normalizedY.isFinite() || !normalizedSize.isFinite()) return
+        val aspect = if (viewAspect.isFinite() && viewAspect > 0f) viewAspect else 1f
+        synchronized(scanMeteringLock) {
+            scanMeteringTarget = floatArrayOf(
+                normalizedX.coerceIn(0f, 1f),
+                normalizedY.coerceIn(0f, 1f),
+                normalizedSize.coerceIn(0.02f, 1f),
+                aspect,
+            )
+        }
+        updatePreview()
+    }
+
+    /** 目标丢失 / 退出扫描：恢复扫描前的 AF/AE 区域。 */
+    fun clearScanTargetMetering() {
+        val hadTarget = synchronized(scanMeteringLock) {
+            val had = scanMeteringTarget != null
+            scanMeteringTarget = null
+            had
+        }
+        if (hadTarget) updatePreview()
+    }
+
+    /**
+     * 把扫描目标写进预览请求的 AF/AE region。首次接管时保存原区域，
+     * 目标丢失后恢复，避免把用户的点按对焦区域永久改掉。
+     */
+    private fun applyScanTargetMetering(builder: CaptureRequest.Builder) {
+        val target = synchronized(scanMeteringLock) { scanMeteringTarget }
+        if (target == null) {
+            if (scanMeteringApplied) {
+                if (maxAfRegions > 0) builder.set(CaptureRequest.CONTROL_AF_REGIONS, scanMeteringSavedAf)
+                if (maxAeRegions > 0) builder.set(CaptureRequest.CONTROL_AE_REGIONS, scanMeteringSavedAe)
+                scanMeteringApplied = false
+                scanMeteringSavedAf = null
+                scanMeteringSavedAe = null
+            }
+            return
+        }
+        if (maxAfRegions <= 0 && maxAeRegions <= 0) return
+        val mapping = mapPreviewMeteringPoint(target[0], target[1], target[3]) ?: return
+        val afFraction = (target[2] * 1.2f).coerceIn(0.05f, 1f)
+        val aeFraction = (target[2] * 1.5f).coerceIn(0.05f, 1f)
+        if (!scanMeteringApplied) {
+            scanMeteringSavedAf = if (maxAfRegions > 0) builder.get(CaptureRequest.CONTROL_AF_REGIONS) else null
+            scanMeteringSavedAe = if (maxAeRegions > 0) builder.get(CaptureRequest.CONTROL_AE_REGIONS) else null
+        }
+        if (maxAfRegions > 0) {
+            val rect = PreviewMeteringMapper.buildCenteredRegion(mapping, afFraction).toAndroidRect()
+            builder.set(
+                CaptureRequest.CONTROL_AF_REGIONS,
+                arrayOf(MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX)),
+            )
+        }
+        if (maxAeRegions > 0) {
+            val rect = PreviewMeteringMapper.buildCenteredRegion(mapping, aeFraction).toAndroidRect()
+            builder.set(
+                CaptureRequest.CONTROL_AE_REGIONS,
+                arrayOf(MeteringRectangle(rect, MeteringRectangle.METERING_WEIGHT_MAX)),
+            )
+        }
+        scanMeteringApplied = true
+        val now = SystemClock.elapsedRealtime()
+        if (now - scanMeteringLogAt > 1000L) {
+            scanMeteringLogAt = now
+            PLog.d(
+                TAG,
+                "scan 3A: center=(${mapping.centerX},${mapping.centerY}) " +
+                    "af=$afFraction ae=$aeFraction",
+            )
         }
     }
 

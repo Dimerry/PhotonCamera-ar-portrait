@@ -743,6 +743,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 cameraController.previewYuvChannel,
                 { state.value },
                 _scanUi,
+                onScanTarget = { cx, cy, size, aspect ->
+                    cameraController.setScanTargetMetering(cx, cy, size, aspect)
+                },
+                onScanTargetLost = { cameraController.clearScanTargetMetering() },
             )
             scanModeController = controller
             controller.start()

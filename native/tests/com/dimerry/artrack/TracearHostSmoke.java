@@ -40,7 +40,7 @@ public final class TracearHostSmoke {
                 direct.position(0);
                 long t0 = System.nanoTime();
                 double[] r = TracearNative.nativeProcessYBuffer(h, direct, SW, frame.length,
-                        SW, SH, SW, SH, 0, f * 33.0);
+                        SW, SH, SW, SH, 0, 0, 0, 0, 0, f * 33.0);
                 long ms = (System.nanoTime() - t0) / 1_000_000L;
                 if (r == null) throw new AssertionError("processY returned null");
                 int status = (int) r[0];
@@ -55,12 +55,28 @@ public final class TracearHostSmoke {
             }
             // 90° clockwise: 960x720 input -> 720x960 output coordinate space.
             byte[] rotated = render(marker, 200, 250);
-            ByteBuffer rotatedBuf = ByteBuffer.allocateDirect(rotated.length);
-            rotatedBuf.put(rotated);
-            rotatedBuf.position(0);
-            double[] r = TracearNative.nativeProcessYBuffer(h, rotatedBuf, SW, rotated.length,
-                    SW, SH, SH, SW, 90, 500.0);
+            double[] r = processBuffer(h, rotated, SH, SW, 90, 0, 0, 0, 0, 500.0);
             System.out.println("rot90 status=" + (int) r[0] + " len=" + r.length);
+
+            // ROI parity: the same frame through a 2x crop must report the same
+            // full-frame homography (pose/overlay coordinates are unaffected).
+            byte[] parity = render(marker, OX, OY);
+            double[] full = processBuffer(h, parity, SW, SH, 0, 0, 0, 0, 0, 600.0);
+            double[] crop = processBuffer(h, parity, SW, SH, 0, 0.25, 0.25, 0.5, 0.5, 900.0);
+            if (crop == null || (int) crop[0] == 0) throw new AssertionError("ROI detection failed");
+            double roiErr = cornerError(crop, OX, OY, SCALE);
+            System.out.printf(Locale.US, "roi status=%d err=%.2fpx (full status=%d)%n",
+                    (int) crop[0], roiErr, (int) full[0]);
+            if (roiErr > 3.0) throw new AssertionError("ROI corner error too large");
+
+            // Small target: 0.2x scale (96x72 px); the 2x ROI magnifies it back
+            // to the size the detector is tuned for.
+            byte[] tiny = render(marker, 200, 250, 0.2);
+            double[] tinyFull = processBuffer(h, tiny, SW, SH, 0, 0, 0, 0, 0, 1200.0);
+            double[] tinyRoi = processBuffer(h, tiny, SW, SH, 0, 0.20, 0.20, 0.5, 0.5, 1500.0);
+            if (tinyRoi == null || (int) tinyRoi[0] == 0) throw new AssertionError("small-target ROI failed");
+            System.out.printf(Locale.US, "tiny 96px: full=%d roi=%d%n",
+                    (int) tinyFull[0], (int) tinyRoi[0]);
             System.out.println("OK");
         } finally {
             TracearNative.nativeDestroy(h);
@@ -117,5 +133,39 @@ public final class TracearHostSmoke {
             }
         }
         return frame;
+    }
+
+    private static byte[] render(int[] marker, double ox, double oy, double scale) {
+        byte[] frame = new byte[SW * SH];
+        java.util.Arrays.fill(frame, (byte) 24);
+        for (int y = 0; y < SH; y++) {
+            for (int x = 0; x < SW; x++) {
+                int ix = (int) Math.floor((x - ox) / scale + 0.5);
+                int iy = (int) Math.floor((y - oy) / scale + 0.5);
+                if (ix >= 0 && iy >= 0 && ix < MW && iy < MH) {
+                    int p = marker[iy * MW + ix];
+                    int r = (p >> 16) & 0xff, g = (p >> 8) & 0xff, b = p & 0xff;
+                    frame[y * SW + x] = (byte) ((r * 77 + g * 150 + b * 29) >> 8);
+                }
+            }
+        }
+        return frame;
+    }
+
+    private static double[] processBuffer(long h, byte[] frame, int outW, int outH, int rot,
+                                          double rx, double ry, double rw, double rh, double ts) {
+        ByteBuffer direct = ByteBuffer.allocateDirect(frame.length);
+        direct.put(frame);
+        direct.position(0);
+        return TracearNative.nativeProcessYBuffer(h, direct, SW, frame.length,
+                SW, SH, outW, outH, rot, rx, ry, rw, rh, ts);
+    }
+
+    private static double cornerError(double[] r, double ox, double oy, double scale) {
+        double ex = ox + MW * scale, ey = oy + MH * scale;
+        return Math.max(
+                Math.hypot(projX(r, 0, 0) - ox, projY(r, 0, 0) - oy),
+                Math.max(Math.hypot(projX(r, MW, 0) - ex, projY(r, MW, 0) - oy),
+                        Math.hypot(projX(r, 0, MH) - ox, projY(r, 0, MH) - ey)));
     }
 }

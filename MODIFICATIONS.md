@@ -23,6 +23,8 @@ The complete diff is in the git history (`git log upstream/main..main`).
   between views.
 - Adaptive detection budget and scan-mode diagnostics.
 - Hardware-intrinsic focal pinning and zoom following.
+- Optional ROI digital-zoom auto-follow for small/far targets (`RoiFollow`
+  state machine, JNI crops at preview resolution), toggled in AR settings.
 - Dedicated scan UI and AR settings.
 
 ## Camera, UI and packaging

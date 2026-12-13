@@ -22,6 +22,7 @@ use jni::JNIEnv;
 use tracear_core::image::GrayImage;
 use tracear_core::marker::{compile_marker, load_all, CompileConfig, CompiledMarker};
 use tracear_core::pipeline::MarkerStatus;
+use tracear_core::roi::Roi;
 use tracear_core::session::{Session, SessionConfig, SessionResult};
 
 /// Values per marker in the result buffer. Keep in sync with the Java parser.
@@ -339,11 +340,7 @@ pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeSetFocalRati
 ) {
     let _ = guarded(&mut env, || {
         let e = unsafe { engine_mut(handle)? };
-        if ratio > 0.0 {
-            e.session.set_focal_ratio(ratio);
-        } else {
-            e.session.clear_focal_ratio();
-        }
+        e.session.set_focal_ratio(ratio);
         Ok(())
     });
 }
@@ -519,6 +516,44 @@ pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeFocalRatio(
     }
 }
 
+/// Output dimensions for a normalized ROI: scale the crop to the full process
+/// long side (same rule as the WASM engine / web SDK).
+fn roi_out_dims(roi: &Roi, full_w: usize, full_h: usize) -> (usize, usize) {
+    let rw = (roi.width * full_w as f64).max(1.0);
+    let rh = (roi.height * full_h as f64).max(1.0);
+    let target = full_w.max(full_h) as f64;
+    let scale = target / rw.max(rh);
+    (
+        (rw * scale).round().max(2.0) as usize,
+        (rh * scale).round().max(2.0) as usize,
+    )
+}
+
+/// Crop a normalized ROI out of a rotated full-resolution frame and area-resize
+/// it to the ROI output dimensions. `gray` is in display orientation already.
+fn crop_roi(gray: &GrayImage, roi: &Roi, out_w: usize, out_h: usize) -> GrayImage {
+    let x0 = (roi.x * gray.w as f64).floor().clamp(0.0, (gray.w - 1) as f64) as usize;
+    let y0 = (roi.y * gray.h as f64).floor().clamp(0.0, (gray.h - 1) as f64) as usize;
+    let x1 = ((roi.x + roi.width) * gray.w as f64)
+        .ceil()
+        .clamp((x0 + 1) as f64, gray.w as f64) as usize;
+    let y1 = ((roi.y + roi.height) * gray.h as f64)
+        .ceil()
+        .clamp((y0 + 1) as f64, gray.h as f64) as usize;
+    let (rw, rh) = (x1 - x0, y1 - y0);
+    let mut data = Vec::with_capacity(rw * rh);
+    for row in 0..rh {
+        let start = (y0 + row) * gray.w + x0;
+        data.extend_from_slice(&gray.data[start..start + rw]);
+    }
+    let crop = GrayImage::from_vec(rw, rh, data);
+    if crop.w == out_w && crop.h == out_h { crop } else { crop.resize_area(out_w, out_h) }
+}
+
+fn is_full_frame(roi: &Roi) -> bool {
+    roi.x <= 1e-9 && roi.y <= 1e-9 && roi.width >= 1.0 - 1e-9 && roi.height >= 1.0 - 1e-9
+}
+
 fn process_y_slice(
     session: &mut Session,
     y: &[u8],
@@ -528,11 +563,25 @@ fn process_y_slice(
     ow: usize,
     oh: usize,
     rotation: i32,
+    roi: Option<Roi>,
     timestamp_ms: f64,
 ) -> Result<Vec<f64>, String> {
-    let gray = gray_from_y_plane_rotated(y, stride, w, h, rotation)?;
-    let gray = if gray.w == ow && gray.h == oh { gray } else { gray.resize_area(ow, oh) };
-    let results = session.process(&gray, timestamp_ms);
+    let rotated = gray_from_y_plane_rotated(y, stride, w, h, rotation)?;
+    let (frame, roi) = match roi {
+        Some(r) if !is_full_frame(&r) => {
+            let (cw, ch) = roi_out_dims(&r, ow, oh);
+            (crop_roi(&rotated, &r, cw, ch), Some(r))
+        }
+        _ => {
+            let full = if rotated.w == ow && rotated.h == oh {
+                rotated
+            } else {
+                rotated.resize_area(ow, oh)
+            };
+            (full, None)
+        }
+    };
+    let results = session.process_roi(&frame, timestamp_ms, ow, oh, roi);
     let mut out = Vec::with_capacity(results.len() * RESULT_STRIDE);
     encode_results(&results, session.focal_ratio(), &mut out);
     Ok(out)
@@ -551,6 +600,10 @@ pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeProcessYBuff
     out_width: jint,
     out_height: jint,
     rotation: jint,
+    roi_x: jdouble,
+    roi_y: jdouble,
+    roi_w: jdouble,
+    roi_h: jdouble,
     timestamp_ms: jdouble,
 ) -> jdoubleArray {
     let (w, h) = (width.max(0) as usize, height.max(0) as usize);
@@ -586,7 +639,8 @@ pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeProcessYBuff
     let data = unsafe { std::slice::from_raw_parts(ptr, len) };
     match guarded(&mut env, || {
         let e = unsafe { engine_mut(handle)? };
-        process_y_slice(&mut e.session, data, stride, w, h, ow, oh, rotation, timestamp_ms)
+        let roi = Roi::sanitize(roi_x, roi_y, roi_w, roi_h);
+        process_y_slice(&mut e.session, data, stride, w, h, ow, oh, rotation, roi, timestamp_ms)
     }) {
         Some(out) => {
             let arr = match env.new_double_array(out.len() as i32) {
@@ -618,6 +672,10 @@ pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeProcessY(
     out_width: jint,
     out_height: jint,
     rotation: jint,
+    roi_x: jdouble,
+    roi_y: jdouble,
+    roi_w: jdouble,
+    roi_h: jdouble,
     timestamp_ms: jdouble,
 ) -> jdoubleArray {
     let (w, h) = (width.max(0) as usize, height.max(0) as usize);
@@ -640,7 +698,8 @@ pub extern "system" fn Java_com_dimerry_artrack_TracearNative_nativeProcessY(
     };
     match guarded(&mut env, || {
         let e = unsafe { engine_mut(handle)? };
-        process_y_slice(&mut e.session, &data, stride, w, h, ow, oh, rotation, timestamp_ms)
+        let roi = Roi::sanitize(roi_x, roi_y, roi_w, roi_h);
+        process_y_slice(&mut e.session, &data, stride, w, h, ow, oh, rotation, roi, timestamp_ms)
     }) {
         Some(out) => {
             let arr = match env.new_double_array(out.len() as i32) {
@@ -685,5 +744,32 @@ mod tests {
         let g = gray_from_y_plane(&y, 4, 3, 2).unwrap();
         assert_eq!(g.data, vec![1, 2, 3, 4, 5, 6]);
         assert!(gray_from_y_plane(&y[..5], 4, 3, 2).is_err());
+    }
+
+    #[test]
+    fn roi_crop_takes_requested_rect() {
+        let g = GrayImage::from_vec(8, 6, (0..48).map(|v| v as u8).collect());
+        let roi = Roi { x: 0.5, y: 0.5, width: 0.5, height: 0.5 };
+        let c = crop_roi(&g, &roi, 4, 3);
+        assert_eq!((c.w, c.h), (4, 3));
+        assert_eq!(c.at(0, 0), 3 * 8 + 4);
+        assert_eq!(c.at(3, 2), 5 * 8 + 7);
+    }
+
+    #[test]
+    fn roi_out_dims_scale_crop_to_long_side() {
+        let half = Roi { x: 0.25, y: 0.25, width: 0.5, height: 0.5 };
+        assert_eq!(roi_out_dims(&half, 640, 480), (640, 480));
+        // Square pixel crop on a 4:3 frame (0.1 * 640 = 64, 0.1333 * 480 = 64).
+        let square = Roi { x: 0.4, y: 0.4, width: 0.1, height: 4.0 / 30.0 };
+        assert_eq!(roi_out_dims(&square, 640, 480), (640, 640));
+    }
+
+    #[test]
+    fn full_frame_roi_is_not_cropped() {
+        let whole = Roi { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
+        assert!(is_full_frame(&whole));
+        let tiny = Roi { x: 0.1, y: 0.1, width: 0.5, height: 0.5 };
+        assert!(!is_full_frame(&tiny));
     }
 }

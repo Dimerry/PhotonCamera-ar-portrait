@@ -60,6 +60,8 @@ final class TracearScanner {
         final Result result = new Result();
         final Stats stats = new Stats();
         int storeIdx = -1;
+        /** Engine marker index (expanded order), for ROI follow-by-index. */
+        int markerIdx = -1;
         /** false = 引擎还在构建/本帧没有可用结果，不要按「丢失」处理。 */
         boolean engineReady;
         boolean tracked;
@@ -97,6 +99,7 @@ final class TracearScanner {
 
     private final TargetStore store;
     private final Object lock = new Object();
+    private final RoiFollow roiFollow = new RoiFollow();
 
     private long handle;
     private int adaptiveBudget = DEFAULT_PER_FRAME;
@@ -104,6 +107,7 @@ final class TracearScanner {
     /** 上一帧真正处于 Tracked 的目标数；Detected 不算锁定。 */
     private int adaptiveLocked = 0;
     private float adaptiveAvgMs = 0f;
+    private long roiLogAt = 0L;
     private int[] storeIndices = new int[0];
     private int[] markerWidths = new int[0];
     private int[] markerHeights = new int[0];
@@ -138,15 +142,19 @@ final class TracearScanner {
     /**
      * 锁定焦距（f / 长边）。传硬件内参 × 当前 zoom；<=0 恢复自标定。
      * 引擎还没建好时先记下，nativeCreate 后立即应用。
+     *
+     * @return false 表示 native 下发失败，调用方可以下一帧重试。
      */
-    void setFocalRatio(float ratio) {
+    boolean setFocalRatio(float ratio) {
         pendingFocalRatio = ratio > 0f ? ratio : 0f;
         synchronized (lock) {
-            if (handle == 0) return;
+            if (handle == 0) return true;
             try {
                 TracearNative.nativeSetFocalRatio(handle, pendingFocalRatio);
+                return true;
             } catch (Throwable t) {
                 Log.w(TAG, "setFocalRatio failed", t);
+                return false;
             }
         }
     }
@@ -157,6 +165,36 @@ final class TracearScanner {
 
     int buildTotal() {
         return buildTotal;
+    }
+
+    /**
+     * ROI digital-zoom auto-follow. {@code markerIndex >= 0} follows one engine
+     * marker; a negative index follows every found target (union), which keeps
+     * multi-target scanning working when the targets are spread out.
+     */
+    boolean setRoiFollow(boolean enabled, int markerIndex) {
+        roiFollow.setEnabled(enabled, markerIndex);
+        return true;
+    }
+
+    boolean roiFollowing() {
+        return roiFollow.isEnabled();
+    }
+
+    /** Manual normalized ROI; disables follow. Returns false when invalid. */
+    boolean setRoi(double x, double y, double width, double height) {
+        if (!Double.isFinite(x) || !Double.isFinite(y)
+                || !Double.isFinite(width) || !Double.isFinite(height)
+                || x < 0 || y < 0 || width <= 0 || height <= 0
+                || x + width > 1.0001 || y + height > 1.0001) {
+            return false;
+        }
+        roiFollow.setRoi(x, y, width, height);
+        return true;
+    }
+
+    void clearRoi() {
+        roiFollow.clear();
     }
 
     int markerCount() {
@@ -396,6 +434,19 @@ final class TracearScanner {
         }
     }
 
+    /** 每秒一条 ROI 轨迹，便于真机确认远距离放大是否按预期收紧/回退。 */
+    private void logRoiIfNeeded() {
+        if (!roiFollow.isEnabled()) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - roiLogAt < 1000L) return;
+        roiLogAt = now;
+        double[] r = roiFollow.current();
+        if (r != null) {
+            Trace.log(TAG, String.format(java.util.Locale.US,
+                    "roi x=%.3f y=%.3f w=%.3f h=%.3f", r[0], r[1], r[2], r[3]));
+        }
+    }
+
     private void observeAdaptive(java.util.List<ScanResult> out, float nativeMs) {
         int tracked = 0;
         if (out != null) {
@@ -444,8 +495,14 @@ final class TracearScanner {
                 applyAdaptiveBudget();
                 long nativeStart = System.nanoTime();
                 // 旋转+缩放都在 Rust 里一遍完成；输入是紧凑 Y 平面，stride = width。
+                // ROI 归一化到旋转后的全帧，由 native 从预览分辨率裁切后放大。
+                double[] roi = roiFollow.current();
+                double roiX = roi == null ? 0 : roi[0];
+                double roiY = roi == null ? 0 : roi[1];
+                double roiW = roi == null ? 0 : roi[2];
+                double roiH = roi == null ? 0 : roi[3];
                 double[] raw = TracearNative.nativeProcessY(
-                        handle, y, w, w, h, ow, oh, rot, tsMs);
+                        handle, y, w, w, h, ow, oh, rot, roiX, roiY, roiW, roiH, tsMs);
                 long nativeNs = System.nanoTime() - nativeStart;
                 if (raw == null) {
                     observeAdaptive(java.util.Collections.emptyList(), nativeNs / 1e6f);
@@ -453,6 +510,9 @@ final class TracearScanner {
                 }
                 java.util.List<ScanResult> out = toResults(
                         raw, ow, oh, w, h, rot, tsMs, (prepNs - t0) / 1e6f, nativeNs / 1e6f);
+                // ROI 作用于下一帧：本帧没找到目标时逐步放大搜索窗。
+                roiFollow.update(out, ow, oh);
+                logRoiIfNeeded();
                 observeAdaptive(out, nativeNs / 1e6f);
                 return out;
             }
@@ -501,6 +561,7 @@ final class TracearScanner {
             sr.result.goodMatches = sr.result.inliers;
             sr.result.ncc = (float) raw[base + 12];
             sr.storeIdx = storeIndices[i];
+            sr.markerIdx = i;
             sr.targetW = mw;
             sr.targetH = mh;
             sr.targetAspect = mh > 0 ? mw / (float) mh : 0f;
@@ -534,6 +595,7 @@ final class TracearScanner {
     }
 
     void resetTracking() {
+        roiFollow.resetTracking();
         synchronized (lock) {
             if (handle != 0) {
                 try {

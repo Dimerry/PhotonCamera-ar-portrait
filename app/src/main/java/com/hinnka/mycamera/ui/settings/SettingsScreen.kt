@@ -3257,6 +3257,7 @@ fun SettingsScreen(
 private const val AR_PREFS = "artrack"
 private const val AR_K_BORDER_MODE = "border_mode"
 private const val AR_K_BORDER_VIDEO = "border_with_video"
+private const val AR_K_ROI_FOLLOW = "roi_follow"
 
 private fun arBorderMode(prefs: SharedPreferences): Int {
     if (prefs.contains(AR_K_BORDER_MODE)) return prefs.getInt(AR_K_BORDER_MODE, 0)
@@ -3287,6 +3288,7 @@ private fun ArAlbumSettingsSection(
     val loggedIn = remember(revision) { backend.loggedIn() }
     val signedInUser = remember(revision) { backend.displayName() }
     val borderMode = remember(revision) { arBorderMode(prefs) }
+    val roiFollow = remember(revision) { prefs.getBoolean(AR_K_ROI_FOLLOW, false) }
 
     val cloudAlbumAction: () -> Unit = {
         if (!backend.loggedIn()) {
@@ -3386,6 +3388,20 @@ private fun ArAlbumSettingsSection(
             },
             onClick = {
                 prefs.edit().putInt(AR_K_BORDER_MODE, (borderMode + 1) % 3).apply()
+                revision++
+            }
+        )
+
+        SettingsCategoryDivider()
+
+        NavigationSettingItem(
+            title = stringResource(R.string.settings_ar_roi_follow),
+            description = stringResource(
+                if (roiFollow) R.string.settings_ar_roi_follow_on
+                else R.string.settings_ar_roi_follow_off
+            ),
+            onClick = {
+                prefs.edit().putBoolean(AR_K_ROI_FOLLOW, !roiFollow).apply()
                 revision++
             }
         )
